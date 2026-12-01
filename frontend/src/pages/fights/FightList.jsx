@@ -239,7 +239,7 @@ const FightList = () => {
 
   const hasActiveFilters = searchEvent || searchBoxer || filterStatus || filterCategory || dateFrom || dateTo;
 
-  // Archiva la pelea (deleteFight) y redirige al historial con un toast de éxito.
+  // Archiva la pelea (deleteFight) y vuelve al listado con un toast de éxito.
   const handleArchive = async () => {
     if (!archiveTarget) return;
     setArchiving(true);
@@ -247,7 +247,7 @@ const FightList = () => {
     try {
       await deleteFight(archiveTarget.id, token);
       setArchiveTarget(null);
-      navigate('/history', { state: { toast: { type: 'success', message: 'Fight archived successfully.' } } });
+      navigate('/fights', { state: { toast: { type: 'success', message: 'Fight archived successfully.' } } });
     } catch (err) {
       setArchiveError(err.response?.data?.message || 'Failed to archive the fight');
       setArchiving(false);

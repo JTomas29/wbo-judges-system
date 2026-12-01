@@ -38,7 +38,6 @@ const OfficialJudgeCards = lazy(() => import('../pages/official-judge-cards/Offi
 const FightAnalysis = lazy(() => import('../pages/analysis/FightAnalysis'));
 const Ranking = lazy(() => import('../pages/ranking/Ranking'));
 const UserManagement = lazy(() => import('../pages/admin/UserManagement'));
-const History = lazy(() => import('../pages/history/History'));
 const RefereeList = lazy(() => import('../pages/referees/RefereeList'));
 const RefereeProfile = lazy(() => import('../pages/referees/RefereeProfile'));
 
@@ -137,9 +136,6 @@ const AppRoutes = () => (
       <Route path="/referees/ranking" element={<Navigate to="/ranking?tab=arbitros" replace />} />
       {/* Perfil de árbitro: solo admin/supervisor (información sensible). */}
       <Route path="/referees/:id/profile" element={<SupervisorRoute><RefereeProfile /></SupervisorRoute>} />
-
-      {/* Historial de peleas: solo admin. */}
-      <Route path="/history" element={<AdminRoute><History /></AdminRoute>} />
 
       {/* Comodín: cualquier URL desconocida cae al dashboard. */}
       <Route path="*" element={<Navigate to="/dashboard" replace />} />

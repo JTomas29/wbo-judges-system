@@ -9,9 +9,9 @@ import { FilterBarSkeleton, CardsGridSkeleton } from '../../components/common/Sk
 
 // ─── Ranking de Árbitros (Solo Staff) ───────────────────────────────────────
 // Pestaña "arbitros" de "/ranking". Lista el rendimiento de los árbitros:
-// posición, combates evaluados, promedio de puntaje/deducción y promedio final
-// (average_final_score). Filtrable por nombre, federación, evaluaciones y
-// estado; ordenable por ranking/nombre/combates/promedio.
+// posición, combates evaluados, promedio final normalizado (/100), evaluaciones
+// comparables y cantidad de evaluaciones nuevas. Filtrable por nombre,
+// federación, evaluaciones y estado; ordenable por ranking/nombre/combates/promedio.
 // Consume: getRefereeRanking (refereeRankingService). Botón → /referees/:id/profile.
 
 // Formatea fechas de última evaluación.
@@ -28,6 +28,15 @@ const getInitials = (first, last) => {
 };
 
 const num = (v) => Number(v) || 0;
+const numOrNull = (v) => (v === null || v === undefined ? null : Number(v));
+
+// Promedios de los cuatro criterios (sólo evaluaciones nuevas, escala 1–10).
+const DIMENSIONS = [
+  { key: 'average_positioning',     label: 'Posicionamiento' },
+  { key: 'average_rules',           label: 'Reglamento' },
+  { key: 'average_ring_management', label: 'Manejo del ring' },
+  { key: 'average_vision',          label: 'Visión' },
+];
 
 const RefereeRankingView = () => {
   const { token } = useAuth();
@@ -98,7 +107,14 @@ const RefereeRankingView = () => {
         result.sort((a, b) => num(b.total_fights) - num(a.total_fights));
         break;
       case 'average':
-        result.sort((a, b) => num(b.average_final_score) - num(a.average_final_score));
+        result.sort((a, b) => {
+          const av = numOrNull(a.average_final_score);
+          const bv = numOrNull(b.average_final_score);
+          if (av === null && bv === null) return 0;
+          if (av === null) return 1;
+          if (bv === null) return -1;
+          return bv - av;
+        });
         break;
       default:
         break;
@@ -107,16 +123,19 @@ const RefereeRankingView = () => {
     return result;
   }, [ranking, searchName, filterFederation, filterStatus, filterActive, sortOrder]);
 
-  // Estadísticas globales: total de árbitros, evaluaciones, promedio general y mejor árbitro.
+  // Estadísticas globales: total de árbitros, evaluaciones, promedio general y
+  // mejor árbitro. Sólo se promedian árbitros con evaluaciones comparables.
   const summaryStats = useMemo(() => {
     const totalReferees = ranking.length;
-    const withEvals = ranking.filter((r) => num(r.total_fights) > 0);
+    const withComparable = ranking.filter(
+      (r) => num(r.evaluations_comparable) > 0 && numOrNull(r.average_final_score) !== null
+    );
     const totalEvaluations = ranking.reduce((sum, r) => sum + num(r.total_fights), 0);
-    const overallAvg = withEvals.length > 0
-      ? withEvals.reduce((sum, r) => sum + num(r.average_final_score), 0) / withEvals.length
+    const overallAvg = withComparable.length > 0
+      ? withComparable.reduce((sum, r) => sum + num(r.average_final_score), 0) / withComparable.length
       : 0;
-    const bestReferee = withEvals.length > 0
-      ? withEvals.reduce((best, r) => num(r.average_final_score) > num(best.average_final_score) ? r : best, withEvals[0])
+    const bestReferee = withComparable.length > 0
+      ? withComparable.reduce((best, r) => num(r.average_final_score) > num(best.average_final_score) ? r : best, withComparable[0])
       : null;
 
     return { totalReferees, totalEvaluations, overallAvg, bestReferee };
@@ -161,15 +180,6 @@ const RefereeRankingView = () => {
     return 'bg-slate-200 dark:bg-[#1E293B]';
   };
 
-  // Color del promedio final según rangos de rendimiento.
-  const finalScoreColor = (s) => {
-    if (s >= 90) return 'text-emerald-600 dark:text-emerald-400';
-    if (s >= 75) return 'text-blue-600 dark:text-blue-400';
-    if (s >= 60) return 'text-amber-600 dark:text-amber-400';
-    if (s > 0) return 'text-red-600 dark:text-red-400';
-    return 'text-slate-400 dark:text-[#64748B]';
-  };
-
   return (
     <div className="space-y-6">
       {/* Summary Cards */}
@@ -187,14 +197,14 @@ const RefereeRankingView = () => {
           icon="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"
           value={summaryStats.bestReferee ? `${summaryStats.bestReferee.first_name} ${summaryStats.bestReferee.last_name}` : '—'}
           label="Top-Rated Referee"
-          sublabel={summaryStats.bestReferee ? `Average: ${num(summaryStats.bestReferee.average_final_score).toFixed(1)}` : ''}
+          sublabel={summaryStats.bestReferee ? `Average: ${num(summaryStats.bestReferee.average_final_score).toFixed(1)}/100` : ''}
         />
         <RankingSummaryCard
           accent="emerald"
           delay={160}
           icon="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"
           value={summaryStats.overallAvg.toFixed(1)}
-          label="Average Final Score"
+          label="Average Final (/100)"
         />
         <RankingSummaryCard
           accent="violet"
@@ -204,6 +214,10 @@ const RefereeRankingView = () => {
           label="Total Evaluations"
         />
       </div>
+
+      <p className="text-[11px] text-slate-400 dark:text-[#64748B] -mt-2">
+        Averages are normalized to 0–100. New evaluations (four criteria, 1–10) are multiplied by 10; historical records with an unverifiable scale are excluded.
+      </p>
 
       {/* Filters */}
       <FilterBar onClear={hasActiveFilters ? clearFilters : null}>
@@ -269,7 +283,10 @@ const RefereeRankingView = () => {
       ) : (
         <div className="grid grid-cols-1 gap-4">
           {filteredRanking.map((ref, i) => {
-            const finalScore = num(ref.average_final_score);
+            const finalScore = numOrNull(ref.average_final_score);
+            const comparable = num(ref.evaluations_comparable);
+            const totalEvaluations = num(ref.total_fights);
+            const newCriteria = num(ref.evaluations_new_criteria);
             return (
               <div
                 key={ref.id}
@@ -307,23 +324,40 @@ const RefereeRankingView = () => {
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-3 xl:w-[480px] xl:shrink-0">
                     <div>
                       <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide dark:text-[#64748B]">Fights</p>
-                      <p className="text-lg font-extrabold text-slate-800 dark:text-[#F8FAFC] tabular-nums">{num(ref.total_fights)}</p>
+                      <p className="text-lg font-extrabold text-slate-800 dark:text-[#F8FAFC] tabular-nums">{totalEvaluations}</p>
                     </div>
                     <div>
-                      <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide dark:text-[#64748B]">Avg Score</p>
-                      <div className="mt-1"><ScoreBadge score={num(ref.average_score)} /></div>
+                      <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide dark:text-[#64748B]">Avg Final (/100)</p>
+                      <div className="mt-1">
+                        {finalScore !== null
+                          ? <ScoreBadge score={finalScore} />
+                          : <span className="text-lg font-bold text-slate-400 dark:text-[#64748B]">—</span>}
+                      </div>
                     </div>
                     <div>
-                      <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide dark:text-[#64748B]">Deduction</p>
+                      <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide dark:text-[#64748B]">Comparable</p>
                       <p className="text-lg font-bold text-slate-700 dark:text-[#94A3B8] tabular-nums">
-                        {num(ref.average_deduction) > 0 ? `-${num(ref.average_deduction).toFixed(1)}` : '0'}
+                        {comparable}/{totalEvaluations}
                       </p>
                     </div>
                     <div>
-                      <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide dark:text-[#64748B]">Avg Final</p>
-                      <p className={`text-lg font-extrabold tabular-nums ${finalScoreColor(finalScore)}`}>
-                        {finalScore > 0 ? finalScore.toFixed(1) : '—'}
-                      </p>
+                      <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide dark:text-[#64748B]">New (1–10)</p>
+                      <p className="text-lg font-extrabold text-slate-800 dark:text-[#F8FAFC] tabular-nums">{newCriteria}</p>
+                    </div>
+
+                    {/* Promedios de las cuatro dimensiones (— si no hay datos) */}
+                    <div className="col-span-2 sm:col-span-4 border-t border-slate-100 dark:border-[#1E293B] pt-2.5">
+                      <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide dark:text-[#64748B] mb-1">Dimension averages (/10)</p>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1">
+                        {DIMENSIONS.map((dim) => {
+                          const value = numOrNull(ref[dim.key]);
+                          return (
+                            <span key={dim.key} className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
+                              {dim.label}: <span className="font-bold text-slate-700 dark:text-[#F8FAFC] tabular-nums">{value !== null ? value.toFixed(2) : '—'}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
 

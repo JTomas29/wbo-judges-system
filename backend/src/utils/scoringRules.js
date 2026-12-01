@@ -1,10 +1,9 @@
-// ─── scoringRules.js — Reglas de puntuación de un round (sistema 10-point-must) ───
+// ─── scoringRules.js — Reglas de puntuación de un round ───
 // Módulo puro (sin I/O ni acceso a base) con las reglas de sistema de boxeo que
 // debe cumplir la puntuación de cada asalto de la tarjeta de un juez:
 //
-//   * Cada puntaje es un entero entre 6 y 10.
-//   * Obligatoriamente UNO de los dos boxeadores recibe 10 puntos
-//     (nunca ambos por debajo de 10).
+//   * Cada puntaje debe ser exactamente uno de los valores {6, 7, 8, 9, 10}.
+//   * NO se exige el 10-point-must: ningún boxeador está obligado a recibir 10.
 //   * El descuento de puntos NO forma parte de la regla del round: se aplica
 //     únicamente sobre el total acumulado de la tarjeta (último conteo).
 //
@@ -12,9 +11,20 @@
 // para validar en el cliente; el servidor las vuelve a aplicar y es la única
 // capa en la que se confía (nunca se acepta un round sin validar).
 
-// Puntaje mínimo y máximo legal de un round.
-const MIN_ROUND_SCORE = 6;
-const MAX_ROUND_SCORE = 10;
+// Rango legal del puntaje de un round. Única fuente de verdad para toda la
+// app: ningún controlador debe repetir estos números.
+const MIN_SCORE = 6;
+const MAX_SCORE = 10;
+
+// Alias retrocompatibles con el nombre anterior de las constantes.
+const MIN_ROUND_SCORE = MIN_SCORE;
+const MAX_ROUND_SCORE = MAX_SCORE;
+
+// Conjunto cerrado de valores permitidos para el puntaje de un round,
+// derivado del rango (6, 7, 8, 9, 10).
+const ROUND_SCORE_VALUES = Object.freeze(
+  Array.from({ length: MAX_SCORE - MIN_SCORE + 1 }, (_, i) => MIN_SCORE + i)
+);
 
 // Descuentos admitidos por round (en puntos). No forman parte del round: se
 // acumulan y se descuentan del total de la tarjeta.
@@ -39,9 +49,16 @@ const toDeduction = (v) => {
   return n;
 };
 
+// `true` si `v` es (o representa) uno de los puntajes de round permitidos.
+const isAllowedRoundScore = (v) => {
+  if (v === undefined || v === null || v === '') return false;
+  const n = Number(v);
+  return Number.isInteger(n) && ROUND_SCORE_VALUES.includes(n);
+};
+
 // Valida el par de puntajes de un round. Devuelve { valid: true } o
 // { valid: false, code, message } con el mensaje listo para el cliente.
-// Regla: ambos enteros en [6, 10] y el máximo tiene que ser exactamente 10.
+// Regla: cada puntaje debe ser uno de {6, 7, 8, 9, 10}. No se exige el 10.
 const validateRoundScore = (scoreRed, scoreBlue) => {
   const red = toScore(scoreRed);
   const blue = toScore(scoreBlue);
@@ -50,29 +67,17 @@ const validateRoundScore = (scoreRed, scoreBlue) => {
     return { valid: false, code: 'SCORE_MISSING', message: 'score_red y score_blue son obligatorios' };
   }
 
-  const outOfRange = [
+  const invalid = [
     ['score_red', red, scoreRed],
     ['score_blue', blue, scoreBlue],
-  ].filter(([, n]) => Number.isNaN(n) || n < MIN_ROUND_SCORE || n > MAX_ROUND_SCORE);
+  ].filter(([, n]) => !isAllowedRoundScore(n));
 
-  if (outOfRange.length > 0) {
-    const [field, , received] = outOfRange[0];
+  if (invalid.length > 0) {
+    const [, , received] = invalid[0];
     return {
       valid: false,
-      code: Number.isNaN(outOfRange[0][1]) ? 'SCORE_NOT_INTEGER' : 'SCORE_OUT_OF_RANGE',
-      message: `${field} debe ser un número entero entre ${MIN_ROUND_SCORE} y ${MAX_ROUND_SCORE} (recibido: ${received})`,
-    };
-  }
-
-  // 10-point-must: uno de los dos tiene que recibir los 10 puntos del round.
-  if (Math.max(red, blue) !== MAX_ROUND_SCORE) {
-    return {
-      valid: false,
-      code: 'MISSING_TEN_POINT_MUST',
-      message:
-        `En cada round uno de los dos boxeadores debe recibir ${MAX_ROUND_SCORE} puntos ` +
-        `(recibido: ${red}-${blue}). Valores válidos: 10-10, 10-9, 10-8, 10-7, 10-6 ` +
-        'y sus inversos (9-10, 8-10, 7-10, 6-10).',
+      code: Number.isNaN(invalid[0][1]) ? 'SCORE_NOT_INTEGER' : 'SCORE_OUT_OF_RANGE',
+      message: `El puntaje debe estar entre ${MIN_SCORE} y ${MAX_SCORE} (recibido: ${received})`,
     };
   }
 
@@ -108,12 +113,16 @@ const computeCardTotals = (rounds = []) =>
   );
 
 module.exports = {
+  MIN_SCORE,
+  MAX_SCORE,
   MIN_ROUND_SCORE,
   MAX_ROUND_SCORE,
+  ROUND_SCORE_VALUES,
   ALLOWED_DEDUCTIONS,
   MAX_DEDUCTION,
   toScore,
   toDeduction,
+  isAllowedRoundScore,
   validateRoundScore,
   isValidRoundScore,
   computeCardTotals,

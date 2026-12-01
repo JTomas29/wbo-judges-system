@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { getFightById } from '../../services/fightService';
 import { getMyScorecard, createScorecard, saveRound, finalizeScorecard } from '../../services/scoringService';
 import { getEffectiveTotalRounds, isEarlyResult, RESULT_TYPE_LABELS } from '../../utils/fightResult';
-import { computeCardTotals, isValidRoundScore, MAX_DEDUCTION, MAX_ROUND_SCORE, MIN_ROUND_SCORE, validateRoundScore } from '../../utils/scoringRules';
+import { computeCardTotals, isValidRoundScore, isAllowedRoundScore, MAX_DEDUCTION, MAX_SCORE, MIN_SCORE, validateRoundScore, INVALID_ROUND_SCORE_MESSAGE } from '../../utils/scoringRules';
 import BackButton from '../../components/common/BackButton';
 import { PageActionButton } from '../../components/detail/PageActions';
 import { ConfirmModal } from '../../components/common/modals';
@@ -57,16 +57,13 @@ const roundFromServer = (rs) => ({
 // tocar los puntajes base de cada round.
 const roundsListFrom = (roundData) => Object.values(roundData || {});
 
-// Aporte de ESTE round al total de la tarjeta: score del round menos su
-// descuento. `null` mientras el score esté vacío. No modifica el score del round.
-const computeRoundTotal = (score, deduction) =>
-  (score !== undefined && score !== null && score !== '')
-    ? Number(score) - Number(deduction || 0)
-    : null;
-
 const inputRedBase = "w-full min-h-12 px-3 py-3 text-center rounded-xl text-lg font-extrabold text-red-700 dark:text-red-400 placeholder-slate-300 dark:placeholder-slate-600 bg-slate-50/50 dark:bg-[#0B1120] border border-slate-200 dark:border-[#1E293B] shadow-sm transition-all duration-200 hover:border-red-300 dark:hover:border-red-900/60 focus:outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/10 focus:shadow-md disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-600 disabled:cursor-not-allowed disabled:opacity-70";
 
+const inputRedError = "w-full min-h-12 px-3 py-3 text-center rounded-xl text-lg font-extrabold text-red-700 dark:text-red-400 placeholder-slate-300 dark:placeholder-slate-600 bg-red-50/50 dark:bg-red-900/10 border border-red-500 dark:border-red-500 shadow-sm transition-all duration-200 hover:border-red-400 focus:outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/10 focus:shadow-md";
+
 const inputBlueBase = "w-full min-h-12 px-3 py-3 text-center rounded-xl text-lg font-extrabold text-blue-700 dark:text-blue-400 placeholder-slate-300 dark:placeholder-slate-600 bg-slate-50/50 dark:bg-[#0B1120] border border-slate-200 dark:border-[#1E293B] shadow-sm transition-all duration-200 hover:border-blue-300 dark:hover:border-blue-900/60 focus:outline-none focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 focus:shadow-md disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-600 disabled:cursor-not-allowed disabled:opacity-70";
+
+const inputBlueError = "w-full min-h-12 px-3 py-3 text-center rounded-xl text-lg font-extrabold text-blue-700 dark:text-blue-400 placeholder-slate-300 dark:placeholder-slate-600 bg-blue-50/50 dark:bg-blue-900/10 border border-red-500 dark:border-red-500 shadow-sm transition-all duration-200 hover:border-red-400 focus:outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/10 focus:shadow-md";
 
 const notesInputBase = "w-full min-h-12 px-4 py-3 rounded-xl text-base text-slate-800 dark:text-[#F8FAFC] placeholder-slate-400 dark:placeholder-slate-500 bg-slate-50/50 dark:bg-[#0B1120] border border-slate-200 dark:border-[#1E293B] shadow-sm transition-all duration-200 hover:border-slate-300 dark:hover:border-slate-600 focus:outline-none focus:border-wbo-700 focus:ring-4 focus:ring-wbo-700/10 focus:shadow-md disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-600 disabled:cursor-not-allowed disabled:opacity-70 resize-y";
 
@@ -1014,6 +1011,8 @@ const ScoreFight = () => {
                   const saving = savingRound === rn;
                   const saved = justSavedRound === rn;
                   const err = roundErrors[rn];
+                  const redInvalid = data.score_red != null && data.score_red !== '' && !isAllowedRoundScore(data.score_red);
+                  const blueInvalid = data.score_blue != null && data.score_blue !== '' && !isAllowedRoundScore(data.score_blue);
 
                   return (
                     <div
@@ -1053,8 +1052,8 @@ const ScoreFight = () => {
                           </label>
                           <input
                             type="number"
-                            min={MIN_ROUND_SCORE}
-                            max={MAX_ROUND_SCORE}
+                            min={MIN_SCORE}
+                            max={MAX_SCORE}
                             inputMode="numeric"
                             value={data.score_red ?? ''}
                             onChange={(e) => updateRound(rn, 'score_red', e.target.value === '' ? null : Number(e.target.value))}
@@ -1062,8 +1061,11 @@ const ScoreFight = () => {
                             onFocus={scrollToField}
                             disabled={isFinalized}
                             placeholder="10"
-                            className={inputRedBase}
+                            className={redInvalid ? inputRedError : inputRedBase}
                           />
+                          {redInvalid && (
+                            <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-400">{INVALID_ROUND_SCORE_MESSAGE}</p>
+                          )}
                           <div className="mt-2.5 block">
                             <span id={`ded-red-label-${rn}`} className="block text-[11px] font-semibold text-slate-600 dark:text-[#94A3B8] mb-1 leading-snug">Deduction (points)</span>
                             <DeductionSelect
@@ -1074,11 +1076,10 @@ const ScoreFight = () => {
                               listboxLabel={`Deduction (points) for the red boxer (${fight.boxer_red})`}
                             />
                           </div>
-                          <p className={`mt-1 text-[11px] font-bold tabular-nums m-0 ${data.deduction_red > 0 ? 'text-red-700 dark:text-red-400' : 'text-slate-400 dark:text-[#64748B]'}`} title="Card total contribution of this round: round score minus its deduction. The round score itself is unchanged.">
-                            Round total: {computeRoundTotal(data.score_red, data.deduction_red) ?? '\u2014'}
-                            {data.deduction_red > 0 && (
-                              <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-[9px] font-bold align-middle">-{data.deduction_red}</span>
-                            )}
+                          <p className={`mt-1 text-[11px] font-semibold m-0 ${data.deduction_red > 0 ? 'text-red-700 dark:text-red-400' : 'text-slate-400 dark:text-[#64748B]'}`} title="This deduction is applied to the card total only. The round score is unchanged.">
+                            {data.deduction_red > 0
+                              ? <>Deduction <span className="mx-0.5 inline-flex items-center px-1.5 py-0.5 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-[9px] font-bold align-middle">-{data.deduction_red}</span> applied to card total</>
+                              : 'No deduction'}
                           </p>
                         </div>
                         <div>
@@ -1088,8 +1089,8 @@ const ScoreFight = () => {
                           </label>
                           <input
                             type="number"
-                            min={MIN_ROUND_SCORE}
-                            max={MAX_ROUND_SCORE}
+                            min={MIN_SCORE}
+                            max={MAX_SCORE}
                             inputMode="numeric"
                             value={data.score_blue ?? ''}
                             onChange={(e) => updateRound(rn, 'score_blue', e.target.value === '' ? null : Number(e.target.value))}
@@ -1097,8 +1098,11 @@ const ScoreFight = () => {
                             onFocus={scrollToField}
                             disabled={isFinalized}
                             placeholder="10"
-                            className={inputBlueBase}
+                            className={blueInvalid ? inputBlueError : inputBlueBase}
                           />
+                          {blueInvalid && (
+                            <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-400">{INVALID_ROUND_SCORE_MESSAGE}</p>
+                          )}
                           <div className="mt-2.5 block">
                             <span id={`ded-blue-label-${rn}`} className="block text-[11px] font-semibold text-slate-600 dark:text-[#94A3B8] mb-1 leading-snug">Deduction (points)</span>
                             <DeductionSelect
@@ -1109,11 +1113,10 @@ const ScoreFight = () => {
                               listboxLabel={`Deduction (points) for the blue boxer (${fight.boxer_blue})`}
                             />
                           </div>
-                          <p className={`mt-1 text-[11px] font-bold tabular-nums m-0 ${data.deduction_blue > 0 ? 'text-blue-700 dark:text-blue-400' : 'text-slate-400 dark:text-[#64748B]'}`} title="Card total contribution of this round: round score minus its deduction. The round score itself is unchanged.">
-                            Round total: {computeRoundTotal(data.score_blue, data.deduction_blue) ?? '\u2014'}
-                            {data.deduction_blue > 0 && (
-                              <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[9px] font-bold align-middle">-{data.deduction_blue}</span>
-                            )}
+                          <p className={`mt-1 text-[11px] font-semibold m-0 ${data.deduction_blue > 0 ? 'text-blue-700 dark:text-blue-400' : 'text-slate-400 dark:text-[#64748B]'}`} title="This deduction is applied to the card total only. The round score is unchanged.">
+                            {data.deduction_blue > 0
+                              ? <>Deduction <span className="mx-0.5 inline-flex items-center px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[9px] font-bold align-middle">-{data.deduction_blue}</span> applied to card total</>
+                              : 'No deduction'}
                           </p>
                         </div>
                         <div className="col-span-2 xl:col-span-1">

@@ -705,7 +705,7 @@ const pBadge = totalFights > 0 ? getPerformanceRating(totalErrors) : RATING_SIN_
                           <span className={`text-xs font-extrabold tabular-nums ${getResultMeta(h.match_pct).color}`}>{h.match_pct}%</span>
                         </div>
                       </td>
-                      <td className="py-3.5 px-4 text-slate-600 text-sm font-semibold hidden md:table-cell dark:text-[#94A3B8] tabular-nums">{h.matches}</td>
+                      <td className="py-3.5 px-4 text-sm font-extrabold hidden md:table-cell text-emerald-700 dark:text-emerald-400 tabular-nums">{h.matches}</td>
                       <td className="py-3.5 px-4 text-slate-500 text-sm hidden md:table-cell dark:text-[#94A3B8] tabular-nums">{h.errors}</td>
                     </tr>
                   );

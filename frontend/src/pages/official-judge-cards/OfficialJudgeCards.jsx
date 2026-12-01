@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { getFightById, getOfficialJudgeCards, createOfficialJudgeCard, updateOfficialJudgeCard } from '../../services/fightService';
 import { getFightAssignments } from '../../services/judgeService';
 import { getEffectiveTotalRounds, isEarlyResult, RESULT_TYPE_LABELS } from '../../utils/fightResult';
+import { isAllowedRoundScore, MIN_SCORE, MAX_SCORE, INVALID_ROUND_SCORE_MESSAGE } from '../../utils/scoringRules';
 import BackButton from '../../components/common/BackButton';
 import { ConfirmModal } from '../../components/common/modals';
 import { Skeleton } from '../../components/common/Skeletons';
@@ -46,14 +47,12 @@ const roundComplete = (r) => {
     && sRed - dRed >= 1 && sBlue - dBlue >= 1;
 };
 
-const computeFinal = (score, deduction) =>
-  score != null && score !== '' ? Number(score) - Number(deduction || 0) : null;
-
 // Totales (rojo/azul) acumulados de una tarjeta y su ganador.
+// El descuento se resta UNA sola vez del total acumulado, nunca del score del round.
 const cardTotals = (rounds) => rounds.reduce(
   (acc, r) => ({
-    red: acc.red + Number(r.final_score_red ?? r.score_red),
-    blue: acc.blue + Number(r.final_score_blue ?? r.score_blue),
+    red: acc.red + (Number(r.score_red) || 0) - (Number(r.point_deduction_red) || 0),
+    blue: acc.blue + (Number(r.score_blue) || 0) - (Number(r.point_deduction_blue) || 0),
   }),
   { red: 0, blue: 0 }
 );
@@ -65,7 +64,11 @@ const cardWinner = (rounds) => {
 
 const scoreRedInput = "w-full px-4 py-3.5 text-center rounded-xl text-lg font-extrabold text-red-700 dark:text-red-400 placeholder-slate-300 dark:placeholder-slate-600 bg-slate-50/50 dark:bg-[#0B1120] border border-slate-200 dark:border-[#1E293B] shadow-sm transition-all duration-200 hover:border-red-300 dark:hover:border-red-900/60 focus:outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/10 focus:shadow-md";
 
+const scoreRedInputError = "w-full px-4 py-3.5 text-center rounded-xl text-lg font-extrabold text-red-700 dark:text-red-400 placeholder-slate-300 dark:placeholder-slate-600 bg-red-50/50 dark:bg-red-900/10 border border-red-500 dark:border-red-500 shadow-sm transition-all duration-200 hover:border-red-400 focus:outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/10 focus:shadow-md";
+
 const scoreBlueInput = "w-full px-4 py-3.5 text-center rounded-xl text-lg font-extrabold text-blue-700 dark:text-blue-400 placeholder-slate-300 dark:placeholder-slate-600 bg-slate-50/50 dark:bg-[#0B1120] border border-slate-200 dark:border-[#1E293B] shadow-sm transition-all duration-200 hover:border-blue-300 dark:hover:border-blue-900/60 focus:outline-none focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 focus:shadow-md";
+
+const scoreBlueInputError = "w-full px-4 py-3.5 text-center rounded-xl text-lg font-extrabold text-blue-700 dark:text-blue-400 placeholder-slate-300 dark:placeholder-slate-600 bg-blue-50/50 dark:bg-blue-900/10 border border-red-500 dark:border-red-500 shadow-sm transition-all duration-200 hover:border-red-400 focus:outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/10 focus:shadow-md";
 
 const OfficialHeaderCard = ({ fight }) => {
   const infoItems = [
@@ -187,7 +190,10 @@ const JudgeSlotCard = ({ judge, card, selected, onSelect }) => {
   );
 };
 
-const RoundInputCard = ({ roundNumber, data, boxerRed, boxerBlue, complete, onChange }) => (
+const RoundInputCard = ({ roundNumber, data, boxerRed, boxerBlue, complete, onChange }) => {
+  const redInvalid = data.score_red != null && data.score_red !== '' && !isAllowedRoundScore(data.score_red);
+  const blueInvalid = data.score_blue != null && data.score_blue !== '' && !isAllowedRoundScore(data.score_blue);
+  return (
   <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] shadow-sm hover:shadow-md hover:border-slate-300 dark:hover:border-[#334155] transition-all duration-200 animate-[fadeIn_0.4s_ease-out]">
     <div className="px-4 sm:px-5 py-3 border-b border-slate-100 dark:border-[#1E293B] rounded-t-2xl bg-slate-50/60 dark:bg-[#0B1120]/50 flex flex-wrap items-center justify-between gap-2">
       <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 ring-1 ring-amber-200/70 dark:ring-amber-800/40">
@@ -212,13 +218,16 @@ const RoundInputCard = ({ roundNumber, data, boxerRed, boxerBlue, complete, onCh
         </label>
         <input
           type="number"
-          min="1"
-          max="10"
+          min={MIN_SCORE}
+          max={MAX_SCORE}
           value={data.score_red ?? ''}
           onChange={(e) => onChange('score_red', e.target.value)}
           placeholder="10"
-          className={scoreRedInput}
+          className={redInvalid ? scoreRedInputError : scoreRedInput}
         />
+        {redInvalid && (
+          <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-400">{INVALID_ROUND_SCORE_MESSAGE}</p>
+        )}
         <label className="mt-2 block">
           <span className="block text-[11px] font-semibold text-slate-600 dark:text-[#94A3B8] mb-1 leading-snug">Deduction (points)</span>
           <select
@@ -231,11 +240,10 @@ const RoundInputCard = ({ roundNumber, data, boxerRed, boxerBlue, complete, onCh
             <option value={2}>2</option>
           </select>
         </label>
-        <p className={`mt-1 text-[11px] font-bold tabular-nums m-0 ${Number(data.point_deduction_red || 0) > 0 ? 'text-red-700 dark:text-red-400' : 'text-slate-400 dark:text-[#64748B]'}`}>
-          Final: {computeFinal(data.score_red, data.point_deduction_red) ?? '\u2014'}
-          {Number(data.point_deduction_red || 0) > 0 && (
-            <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-[9px] font-bold align-middle">-{data.point_deduction_red}</span>
-          )}
+        <p className={`mt-1 text-[11px] font-semibold m-0 ${Number(data.point_deduction_red || 0) > 0 ? 'text-red-700 dark:text-red-400' : 'text-slate-400 dark:text-[#64748B]'}`} title="This deduction is applied to the card total only. The round score is unchanged.">
+          {Number(data.point_deduction_red || 0) > 0
+            ? <>Deduction <span className="mx-0.5 inline-flex items-center px-1.5 py-0.5 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-[9px] font-bold align-middle">-{data.point_deduction_red}</span> applied to card total</>
+            : 'No deduction'}
         </p>
       </div>
       <div>
@@ -246,13 +254,16 @@ const RoundInputCard = ({ roundNumber, data, boxerRed, boxerBlue, complete, onCh
         </label>
         <input
           type="number"
-          min="1"
-          max="10"
+          min={MIN_SCORE}
+          max={MAX_SCORE}
           value={data.score_blue ?? ''}
           onChange={(e) => onChange('score_blue', e.target.value)}
           placeholder="10"
-          className={scoreBlueInput}
+          className={blueInvalid ? scoreBlueInputError : scoreBlueInput}
         />
+        {blueInvalid && (
+          <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-400">{INVALID_ROUND_SCORE_MESSAGE}</p>
+        )}
         <label className="mt-2 block">
           <span className="block text-[11px] font-semibold text-slate-600 dark:text-[#94A3B8] mb-1 leading-snug">Deduction (points)</span>
           <select
@@ -265,18 +276,20 @@ const RoundInputCard = ({ roundNumber, data, boxerRed, boxerBlue, complete, onCh
             <option value={2}>2</option>
           </select>
         </label>
-        <p className={`mt-1 text-[11px] font-bold tabular-nums m-0 ${Number(data.point_deduction_blue || 0) > 0 ? 'text-blue-700 dark:text-blue-400' : 'text-slate-400 dark:text-[#64748B]'}`}>
-          Final: {computeFinal(data.score_blue, data.point_deduction_blue) ?? '\u2014'}
-          {Number(data.point_deduction_blue || 0) > 0 && (
-            <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[9px] font-bold align-middle">-{data.point_deduction_blue}</span>
-          )}
+        <p className={`mt-1 text-[11px] font-semibold m-0 ${Number(data.point_deduction_blue || 0) > 0 ? 'text-blue-700 dark:text-blue-400' : 'text-slate-400 dark:text-[#64748B]'}`} title="This deduction is applied to the card total only. The round score is unchanged.">
+          {Number(data.point_deduction_blue || 0) > 0
+            ? <>Deduction <span className="mx-0.5 inline-flex items-center px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[9px] font-bold align-middle">-{data.point_deduction_blue}</span> applied to card total</>
+            : 'No deduction'}
         </p>
       </div>
     </div>
   </div>
-);
+  );
+};
 
-const EditorSummaryCard = ({ completed, total, redTotal, blueTotal, allComplete }) => {
+const EditorSummaryCard = ({ completed, total, redTotal, blueTotal, redDeduction = 0, blueDeduction = 0, allComplete }) => {
+  const redBase = redTotal + redDeduction;
+  const blueBase = blueTotal + blueDeduction;
   const winner = redTotal > blueTotal ? 'Red' : blueTotal > redTotal ? 'Blue' : 'Draw';
   const winnerCls = redTotal > blueTotal
     ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300 ring-red-200 dark:ring-red-800/40'
@@ -313,16 +326,31 @@ const EditorSummaryCard = ({ completed, total, redTotal, blueTotal, allComplete 
                 <span className="w-2 h-2 rounded-full bg-red-600 dark:bg-red-400" />
                 Red
               </span>
-              <span className="px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 ring-1 ring-red-200/70 dark:ring-red-800/40 text-sm font-extrabold tabular-nums">{redTotal}</span>
+              <span className="inline-flex items-center gap-1.5">
+                {redDeduction > 0 && (
+                  <span className="text-[11px] font-semibold text-slate-400 dark:text-[#64748B] tabular-nums">base {redBase} · -{redDeduction}</span>
+                )}
+                <span className="px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 ring-1 ring-red-200/70 dark:ring-red-800/40 text-sm font-extrabold tabular-nums">{redTotal}</span>
+              </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-[#94A3B8]">
                 <span className="w-2 h-2 rounded-full bg-blue-500 dark:bg-blue-400" />
                 Blue
               </span>
-              <span className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 ring-1 ring-blue-200/70 dark:ring-blue-800/40 text-sm font-extrabold tabular-nums">{blueTotal}</span>
+              <span className="inline-flex items-center gap-1.5">
+                {blueDeduction > 0 && (
+                  <span className="text-[11px] font-semibold text-slate-400 dark:text-[#64748B] tabular-nums">base {blueBase} · -{blueDeduction}</span>
+                )}
+                <span className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 ring-1 ring-blue-200/70 dark:ring-blue-800/40 text-sm font-extrabold tabular-nums">{blueTotal}</span>
+              </span>
             </div>
           </div>
+          {(redDeduction > 0 || blueDeduction > 0) && (
+            <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] m-0 mt-2">
+              Deductions are applied to the final total only. Round scores stay as scored.
+            </p>
+          )}
         </div>
 
         <div className="flex items-center justify-between">
@@ -399,7 +427,10 @@ const OfficialJudgeCards = () => {
 
   // Todos los asaltos efectivos están completos y válidos.
   const allComplete = totalRounds > 0 && Array.from({ length: totalRounds }, (_, i) => i + 1).every(
-    (rn) => roundComplete(rounds[rn])
+    (rn) => {
+      const r = rounds[rn];
+      return r && isAllowedRoundScore(r.score_red) && isAllowedRoundScore(r.score_blue) && roundComplete(r);
+    }
   );
 
   // Construye el estado de asaltos, rellenando desde la tarjeta si existe.
@@ -566,14 +597,13 @@ const OfficialJudgeCards = () => {
   }
 
   const completed = Array.from({ length: totalRounds }, (_, i) => i + 1).filter((rn) => roundComplete(rounds[rn])).length;
-  const redTotal = Array.from({ length: totalRounds }, (_, i) => i + 1).reduce(
-    (acc, rn) => acc + (Number(rounds[rn]?.score_red) || 0) - (Number(rounds[rn]?.point_deduction_red) || 0),
-    0
-  );
-  const blueTotal = Array.from({ length: totalRounds }, (_, i) => i + 1).reduce(
-    (acc, rn) => acc + (Number(rounds[rn]?.score_blue) || 0) - (Number(rounds[rn]?.point_deduction_blue) || 0),
-    0
-  );
+  const roundsIdx = Array.from({ length: totalRounds }, (_, i) => i + 1);
+  const redBase = roundsIdx.reduce((acc, rn) => acc + (Number(rounds[rn]?.score_red) || 0), 0);
+  const blueBase = roundsIdx.reduce((acc, rn) => acc + (Number(rounds[rn]?.score_blue) || 0), 0);
+  const redDeduction = roundsIdx.reduce((acc, rn) => acc + (Number(rounds[rn]?.point_deduction_red) || 0), 0);
+  const blueDeduction = roundsIdx.reduce((acc, rn) => acc + (Number(rounds[rn]?.point_deduction_blue) || 0), 0);
+  const redTotal = redBase - redDeduction;
+  const blueTotal = blueBase - blueDeduction;
   const pct = totalRounds ? Math.round((completed / totalRounds) * 100) : 0;
   const summaryWinner = redTotal > blueTotal ? 'Red' : blueTotal > redTotal ? 'Blue' : 'Draw';
 
@@ -711,6 +741,8 @@ const OfficialJudgeCards = () => {
                   total={totalRounds}
                   redTotal={redTotal}
                   blueTotal={blueTotal}
+                  redDeduction={redDeduction}
+                  blueDeduction={blueDeduction}
                   allComplete={allComplete}
                 />
               </aside>

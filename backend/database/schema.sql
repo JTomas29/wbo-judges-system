@@ -195,8 +195,8 @@ CREATE TABLE round_scores (
 
     CONSTRAINT uq_round_card_number UNIQUE (score_card_id, round_number),
     CONSTRAINT chk_round_scores CHECK (
-        score_red BETWEEN 1 AND 10
-        AND score_blue BETWEEN 1 AND 10
+        score_red BETWEEN 6 AND 10
+        AND score_blue BETWEEN 6 AND 10
     ),
     CONSTRAINT chk_round_number CHECK (
         round_number BETWEEN 1 AND 12
@@ -205,7 +205,7 @@ CREATE TABLE round_scores (
 
 CREATE INDEX idx_round_score_card ON round_scores (score_card_id);
 
-COMMENT ON TABLE round_scores IS 'Puntuaciones de cada asalto. La puntuación válida en boxeo es 1-10 (escala obligatoria).';
+COMMENT ON TABLE round_scores IS 'Puntuaciones de cada asalto. Puntaje base válido por boxeador: 6-10 (el descuento puede reducir el final_score).';
 
 -- ============================================================
 -- 7. TABLA: official_cards
@@ -264,8 +264,8 @@ CREATE TABLE official_round_scores (
 
     CONSTRAINT uq_official_round_card_number UNIQUE (official_card_id, round_number),
     CONSTRAINT chk_official_round_scores CHECK (
-        score_red BETWEEN 1 AND 10
-        AND score_blue BETWEEN 1 AND 10
+        score_red BETWEEN 6 AND 10
+        AND score_blue BETWEEN 6 AND 10
     ),
     CONSTRAINT chk_official_round_number CHECK (
         round_number BETWEEN 1 AND 12
@@ -319,59 +319,10 @@ CREATE INDEX idx_analysis_judge ON analysis_results (judge_id);
 COMMENT ON TABLE analysis_results IS 'Resultados del análisis que compara cada juez contra cada tarjeta oficial. Se regenera cada vez que se ejecuta el análisis.';
 
 -- ============================================================
--- 10. TABLA: referee_evaluations
+-- 10. TABLA: referee_evaluations — creada por migration_009.sql
+-- Cuatro criterios: migration_023.sql; unicidad (fight_id, referee_id):
+-- migration_027.sql.
 -- ============================================================
--- Propósito: Almacena la evaluación del árbitro realizada por
--- el supervisor al finalizar una pelea analizada.
--- Solo puede existir UNA evaluación por pelea.
--- ============================================================
-CREATE TABLE referee_evaluations (
-    id              SERIAL PRIMARY KEY,
-    fight_id        INTEGER          NOT NULL,
-    referee_id      INTEGER          NOT NULL,
-    supervisor_id   INTEGER          NOT NULL,
-    score           SMALLINT         NOT NULL DEFAULT 0,
-    point_deduction SMALLINT         NOT NULL DEFAULT 0,
-    final_score     SMALLINT         NOT NULL DEFAULT 0,
-    comments        TEXT,
-    created_at      TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
-
-    CONSTRAINT fk_ref_eval_fight FOREIGN KEY (fight_id)
-        REFERENCES fights (id)
-        ON DELETE CASCADE,
-
-    CONSTRAINT fk_ref_eval_referee FOREIGN KEY (referee_id)
-        REFERENCES referees (id)
-        ON DELETE RESTRICT,
-
-    CONSTRAINT fk_ref_eval_supervisor FOREIGN KEY (supervisor_id)
-        REFERENCES users (id)
-        ON DELETE RESTRICT,
-
-    CONSTRAINT uq_ref_eval_fight UNIQUE (fight_id),
-    CONSTRAINT chk_ref_eval_score CHECK (
-        score BETWEEN 0 AND 100
-    ),
-    CONSTRAINT chk_ref_eval_deduction CHECK (
-        point_deduction BETWEEN 0 AND 5
-    ),
-    CONSTRAINT chk_ref_eval_final_score CHECK (
-        final_score >= 0
-    ),
-    CONSTRAINT chk_ref_eval_comments CHECK (
-        char_length(comments) <= 500
-    )
-);
-
-CREATE INDEX idx_ref_eval_fight ON referee_evaluations (fight_id);
-CREATE INDEX idx_ref_eval_referee ON referee_evaluations (referee_id);
-CREATE INDEX idx_ref_eval_supervisor ON referee_evaluations (supervisor_id);
-
-COMMENT ON TABLE referee_evaluations IS 'Evaluación del árbitro por pelea. Solo una por pelea (UNIQUE fight_id).';
-COMMENT ON COLUMN referee_evaluations.score IS 'Calificación del árbitro (0-100)';
-COMMENT ON COLUMN referee_evaluations.point_deduction IS 'Descuento por penalizaciones (0-5)';
-COMMENT ON COLUMN referee_evaluations.final_score IS 'Puntaje final = score - point_deduction';
 
 -- ============================================================
 -- 11. VISTA: v_judge_performance
@@ -527,11 +478,6 @@ CREATE TRIGGER trg_users_updated_at
 
 CREATE TRIGGER trg_fights_updated_at
     BEFORE UPDATE ON fights
-    FOR EACH ROW
-    EXECUTE FUNCTION fn_set_updated_at();
-
-CREATE TRIGGER trg_referee_evaluations_updated_at
-    BEFORE UPDATE ON referee_evaluations
     FOR EACH ROW
     EXECUTE FUNCTION fn_set_updated_at();
 

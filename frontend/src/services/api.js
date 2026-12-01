@@ -17,8 +17,8 @@
 
 import axios from 'axios';
 
-// URL base del backend; se lee desde el .env con prefijo VITE_ (expuesta al cliente).
-const API_URL = import.meta.env.VITE_API_URL;
+// URL base del backend; por defecto /api para que Vite lo proxye en desarrollo.
+const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 // Instancia compartida de Axios con JSON como Content-Type por defecto.
 const api = axios.create({

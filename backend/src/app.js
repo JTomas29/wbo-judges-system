@@ -6,8 +6,8 @@
 const path = require('path');
 // Framework web: manejo de rutas, middlewares y respuestas HTTP.
 const express = require('express');
-// CORS: permite peticiones desde otros orígenes (necesario para servir el frontend
-// en una sola URL, p. ej. a través de ngrok en el plan free).
+// CORS: permite peticiones desde otros orígenes (por ejemplo, el frontend de
+// Vite en desarrollo, que corre en otro puerto).
 const cors = require('cors');
 // Middleware global de errores: normaliza las respuestas de error de toda la API.
 const errorMiddleware = require('./middleware/errorMiddleware');
@@ -60,7 +60,7 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// Servir el build del frontend (single-URL con ngrok en plan free)
+// Servir el build del frontend en el mismo origen (producción).
 // Si existe el build compilado del frontend, se sirve como estático.
 const distPath = path.join(__dirname, '../../frontend/dist');
 if (require('fs').existsSync(distPath)) {

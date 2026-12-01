@@ -7,10 +7,11 @@
 const { Pool } = require('pg');
 
 // Configuración de conexión con valores por defecto (se usan si no vienen del .env).
-// Entorno del proyecto: PostgreSQL en 127.0.0.1:5435, base de datos 'wbo_judges'.
+// Entorno local del proyecto: PostgreSQL en 127.0.0.1:5432, base 'wbo_judges'.
+// La configuración real debe venir de backend/.env (DB_HOST, DB_PORT, etc.).
 const {
   DB_HOST = '127.0.0.1',
-  DB_PORT = '5435',
+  DB_PORT = '5432',
   DB_NAME = 'wbo_judges',
   DB_USER = 'postgres',
   DB_PASSWORD = 'postgres',

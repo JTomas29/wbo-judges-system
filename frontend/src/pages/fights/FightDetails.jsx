@@ -264,14 +264,14 @@ const FightDetails = () => {
     }
   };
 
-  // Elimina/archiva la pelea y redirige al historial.
+  // Elimina/archiva la pelea y vuelve al listado.
   const handleDelete = async () => {
     setDeleting(true);
     setDeleteError(null);
     try {
       await deleteFight(id, token);
       setShowDeleteModal(false);
-      navigate('/history', { state: { toast: { type: 'success', message: 'Fight archived successfully.' } } });
+      navigate('/fights', { state: { toast: { type: 'success', message: 'Fight archived successfully.' } } });
     } catch (err) {
       setDeleteError(err.response?.data?.message || 'Failed to archive the fight');
       setDeleting(false);

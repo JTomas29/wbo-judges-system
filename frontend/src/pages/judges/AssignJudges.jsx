@@ -5,16 +5,15 @@ import { getJudges, getFightAssignments, createAssignment, deleteAssignment } fr
 import { useAuth } from '../../context/AuthContext';
 import BackButton from '../../components/common/BackButton';
 import { Skeleton } from '../../components/common/Skeletons';
-import SelectField from '../../components/common/SelectField';
 import { judgeLevelLabel, normalizeJudgeLevel } from '../../utils/judgeLevels';
 
 // ─── Asignación de Jueces a una Pelea ──────────────────────────────────────
-// Ruta: "/fights/:fightId/assign-judges". Solo admin/supervisor y solo
+// Ruta: "/judges/assign/:fightId". Solo admin/supervisor y solo
 // mientras la pelea esté en estado "pending". Permite designar jueces
-// oficiales (máx. 3, puntúan en papel) y de evaluación, y activar la pelea
-// al alcanzar el mínimo exigido. Consume: getFightById, activateFight
-// (fightService); getJudges, getFightAssignments, createAssignment,
-// deleteAssignment (judgeService).
+// oficiales (máx. 3, puntúan en papel), de evaluación y evaluadores de árbitro
+// desde una lista única buscable, y activar la pelea al alcanzar el mínimo
+// exigido. Consume: getFightById, activateFight (fightService); getJudges,
+// getFightAssignments, createAssignment, deleteAssignment (judgeService).
 
 // Límites de jueces de evaluación por pelea.
 const MIN_JUDGES = 3;
@@ -74,6 +73,14 @@ const assignmentTypeLabel = (type) => {
   return map[type] || type;
 };
 
+// Tipos que se pueden elegir al asignar un juez. El orden es el que ve el
+// usuario en el selector de cada fila. `official` se deshabilita al llegar a 3.
+const ASSIGNMENT_TYPE_OPTIONS = [
+  { value: 'evaluation', label: 'Evaluación (app)' },
+  { value: 'official', label: 'Oficial (papel)' },
+  { value: 'referee_evaluator', label: 'Evaluador de árbitro' },
+];
+
 const formatDateTime = (d) => {
   if (!d) return '\u2014';
   return new Date(d).toLocaleString('en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -92,17 +99,20 @@ const AssignJudges = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Selección de los dos formularios de asignación (oficial / evaluación).
-  const [selectedJudge, setSelectedJudge] = useState('');
-  const [selectedOfficialJudge, setSelectedOfficialJudge] = useState('');
-  const [assigning, setAssigning] = useState(false);
+  // Estado del selector: búsqueda, tipo elegido por juez (persiste al filtrar o
+  // hacer scroll) y juez que se está asignando en este momento.
+  const [search, setSearch] = useState('');
+  const [typeByJudge, setTypeByJudge] = useState({});
+  const [assigningJudgeId, setAssigningJudgeId] = useState(null);
   const [assignError, setAssignError] = useState(null);
   const [activating, setActivating] = useState(false);
 
   // Carga en paralelo la pelea, sus asignaciones y todos los jueces del sistema.
-  const loadData = useCallback(async () => {
+  // Con `silent` no se muestra el skeleton: se usa para refrescar tras asignar o
+  // quitar un juez sin desmontar la lista ni perder búsqueda/tipos elegidos.
+  const loadData = useCallback(async ({ silent = false } = {}) => {
     if (!token) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const [fightRes, assignRes, judgesRes] = await Promise.all([
@@ -117,37 +127,63 @@ const AssignJudges = () => {
       if (err.response?.status === 404) setError('Fight not found');
       else setError(err.response?.data?.message || 'Failed to load data');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [fightId, token]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  // Valores derivados: jueces sin asignar, conteos de oficiales, progreso y límites.
+  // Valores derivados: jueces disponibles (activos y sin asignar), búsqueda,
+  // conteos de oficiales, progreso y límites. El mínimo de activación sale de
+  // la pelea (`min_judges_required`) con 3 como piso/default.
   const assignedIds = new Set(assignments.map((a) => a.judge_id));
-  const unassignedJudges = availableJudges.filter((j) => !assignedIds.has(j.id));
+  const activeJudges = availableJudges.filter((j) => j.is_active !== false);
+  const unassignedJudges = activeJudges.filter((j) => !assignedIds.has(j.id));
+  const normalizedSearch = search.trim().toLowerCase();
+  const filteredJudges = unassignedJudges.filter((j) =>
+    !normalizedSearch
+    || (j.name || '').toLowerCase().includes(normalizedSearch)
+    || (j.email || '').toLowerCase().includes(normalizedSearch)
+  );
   const officialCount = assignments.filter((a) => a.assignment_type === 'official').length;
   const officialsComplete = officialCount >= MAX_OFFICIAL_JUDGES;
   const totalAssigned = assignments.length;
-  const progressPct = totalAssigned > 0 ? Math.min((totalAssigned / MAX_JUDGES) * 100, 100) : 0;
-  const progressColor = totalAssigned >= MIN_JUDGES ? 'bg-emerald-500' : totalAssigned > 0 ? 'bg-amber-500' : 'bg-red-500';
   const atMax = totalAssigned >= MAX_JUDGES;
+  const requiredJudges = Math.max(MIN_JUDGES, Number(fight?.min_judges_required) || MIN_JUDGES);
+  const canActivate = totalAssigned >= requiredJudges;
+  const progressPct = totalAssigned > 0 ? Math.min((totalAssigned / MAX_JUDGES) * 100, 100) : 0;
+  const progressColor = canActivate ? 'bg-emerald-500' : totalAssigned > 0 ? 'bg-amber-500' : 'bg-red-500';
 
-  // Asigna un juez a la pelea según su tipo (official | evaluation).
-  const handleAssign = async (type) => {
-    const judgeId = type === 'official' ? Number(selectedOfficialJudge) : Number(selectedJudge);
+  // Guarda el tipo elegido para un juez. Vive en el estado del padre (no en la
+  // fila) para que no se pierda al filtrar, hacer scroll o refrescar la lista.
+  const setTypeFor = (judgeId, type) => {
+    setTypeByJudge((prev) => ({ ...prev, [judgeId]: type }));
+  };
+
+  // Asigna un juez con el tipo elegido en su fila
+  // (evaluation | official | referee_evaluator). Refuerza localmente las reglas;
+  // el backend las vuelve a validar.
+  const handleAssignRow = async (judgeId, type) => {
     if (!judgeId) return;
     setAssignError(null);
-    setAssigning(true);
+
+    if (type === 'official' && officialCount >= MAX_OFFICIAL_JUDGES) {
+      setAssignError(`Ya hay ${MAX_OFFICIAL_JUDGES} jueces oficiales asignados. Elegí otro tipo de asignación.`);
+      return;
+    }
+    if (totalAssigned >= MAX_JUDGES) {
+      setAssignError(`No se pueden asignar más de ${MAX_JUDGES} jueces a una pelea.`);
+      return;
+    }
+
+    setAssigningJudgeId(judgeId);
     try {
       await createAssignment(fightId, { judge_id: judgeId, assignment_type: type }, token);
-      setSelectedJudge('');
-      setSelectedOfficialJudge('');
-      await loadData();
+      await loadData({ silent: true });
     } catch (err) {
-      setAssignError(err.response?.data?.message || 'Failed to assign judge');
+      setAssignError(err.response?.data?.message || 'No se pudo asignar al juez');
     } finally {
-      setAssigning(false);
+      setAssigningJudgeId(null);
     }
   };
 
@@ -156,7 +192,7 @@ const AssignJudges = () => {
     setError(null);
     try {
       await deleteAssignment(fightId, judgeId, token);
-      await loadData();
+      await loadData({ silent: true });
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to remove assignment');
     }
@@ -164,7 +200,7 @@ const AssignJudges = () => {
 
   // Activa la pelea (pending → active) al superar el mínimo de jueces y navega al detalle.
   const handleActivate = async () => {
-    if (assignments.length < MIN_JUDGES) return;
+    if (assignments.length < requiredJudges) return;
     setError(null);
     setActivating(true);
     try {
@@ -278,21 +314,21 @@ const AssignJudges = () => {
                   ? 'bg-slate-100 dark:bg-slate-700/50 text-slate-500 dark:text-slate-400'
                   : 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400'
               }`}>
-                {totalAssigned} / {MAX_JUDGES} assigned
+                Total asignados: {totalAssigned}
               </span>
               <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                 officialsComplete
                   ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400'
                   : 'bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400'
               }`}>
-                {officialCount} / {MAX_OFFICIAL_JUDGES} official
+                Oficiales: {officialCount} / {MAX_OFFICIAL_JUDGES}
               </span>
               <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
-                Minimum required: {MIN_JUDGES}
+                Mínimo requerido: {requiredJudges}
               </span>
             </div>
             <button
-              disabled={totalAssigned < MIN_JUDGES || activating}
+              disabled={!canActivate || activating}
               onClick={handleActivate}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-11 w-full sm:w-auto bg-wbo-700 hover:bg-wbo-800 text-white rounded-xl text-xs font-bold shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-250 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:active:scale-100"
             >
@@ -302,9 +338,9 @@ const AssignJudges = () => {
               {activating ? 'Finishing...' : 'Finish assignment'}
             </button>
           </div>
-          {totalAssigned < MIN_JUDGES && (
+          {!canActivate && (
             <p className="text-xs font-semibold text-amber-600 dark:text-amber-400 mt-2.5 m-0">
-              You must assign at least {MIN_JUDGES} judges to activate the fight.
+              Necesitás asignar al menos {requiredJudges} jueces para activar la pelea.
             </p>
           )}
         </div>
@@ -392,96 +428,136 @@ const AssignJudges = () => {
         </div>
       )}
 
-      {/* ── Official Judges ── */}
+      {/* ── Selección de jueces (lista única, buscable y con scroll) ── */}
       {canManage && !atMax && (
-        <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] border-t-[3px] border-t-amber-500 shadow-sm overflow-hidden transition-all duration-250 hover:shadow-md hover:-translate-y-0.5">
-          <div className="px-5 py-3.5 bg-amber-50/60 dark:bg-[#0B1120] border-b border-slate-200 dark:border-[#1E293B] flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
-              <svg className="w-4 h-4 text-amber-700 dark:text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-700 dark:text-[#F8FAFC]">Official Judges</h3>
-              <p className="text-[11px] text-slate-400 dark:text-[#64748B] m-0">Exactly {MAX_OFFICIAL_JUDGES} official judges score on paper. The supervisor loads their scorecards.</p>
-            </div>
-            <span className={`ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
-              officialsComplete ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400' : 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400'
-            }`}>
-              {officialCount} / {MAX_OFFICIAL_JUDGES}
-            </span>
-          </div>
-          {!officialsComplete ? (
-            <div className="p-5">
-              <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-                <div className="min-w-[200px] flex-1">
-                  <SelectField
-                    name="official-judge"
-                    label="Official Judge"
-                    value={selectedOfficialJudge}
-                    onChange={(e) => setSelectedOfficialJudge(e.target.value)}
-                    disabled={assigning}
-                    placeholder="— Select an official judge —"
-                    options={unassignedJudges.map((j) => ({ value: j.id, label: `${j.name} (${judgeLevelLabel(j.level)})` }))}
-                  />
-                </div>
-                <button disabled={!selectedOfficialJudge || assigning}
-                  className="inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-11 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-sm font-bold shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-250 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:active:scale-100 shrink-0"
-                  onClick={() => handleAssign('official')}>
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                  </svg>
-                  {assigning ? 'Assigning...' : 'Assign'}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="px-5 py-4 flex items-center gap-3">
-              <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 m-0">The {MAX_OFFICIAL_JUDGES} official judges have been designated.</p>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ── Evaluation Judges ── */}
-      {canManage && !atMax && (
-        <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] shadow-sm overflow-hidden transition-all duration-250 hover:shadow-md hover:-translate-y-0.5">
+        <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] border-t-[3px] border-t-wbo-700 shadow-sm overflow-hidden transition-all duration-250 hover:shadow-md">
           <div className="px-5 py-3.5 bg-slate-50 dark:bg-[#0B1120] border-b border-slate-200 dark:border-[#1E293B] flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-red-50 dark:bg-red-900/20 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-red-50 dark:bg-red-900/20 flex items-center justify-center shrink-0">
               <svg className="w-4 h-4 text-red-700 dark:text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" />
               </svg>
             </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-700 dark:text-[#F8FAFC]">Evaluation Judges</h3>
-              <p className="text-[11px] text-slate-400 dark:text-[#64748B] m-0">Evaluation judges score in the app; they feed the ranking and analysis.</p>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-slate-700 dark:text-[#F8FAFC]">Asignar jueces</h3>
+              <p className="text-[11px] text-slate-400 dark:text-[#64748B] m-0">
+                Elegí el tipo de asignación y agregá al juez. {filteredJudges.length} disponible{filteredJudges.length === 1 ? '' : 's'} de {activeJudges.length}.
+              </p>
             </div>
           </div>
-          <div className="p-5">
-            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-              <div className="min-w-[200px] flex-1">
-                <SelectField
-                  name="evaluation-judge"
-                  label="Judge"
-                  value={selectedJudge}
-                  onChange={(e) => setSelectedJudge(e.target.value)}
-                  disabled={assigning}
-                  placeholder="— Select a judge —"
-                  options={unassignedJudges.map((j) => ({ value: j.id, label: `${j.name} (${judgeLevelLabel(j.level)})` }))}
-                />
-              </div>
-              <button disabled={!selectedJudge || assigning}
-                className="inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-11 bg-wbo-700 text-white rounded-xl text-sm font-bold hover:bg-wbo-800 shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all duration-250 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:active:scale-100 shrink-0"
-                onClick={() => handleAssign('evaluation')}>
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                </svg>
-                {assigning ? 'Assigning...' : 'Assign'}
-              </button>
+
+          <div className="p-4 sm:p-5 space-y-3">
+            {/* Buscador por nombre o email */}
+            <div className="relative">
+              <svg className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
+              </svg>
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar juez por nombre o email…"
+                aria-label="Buscar juez por nombre o email"
+                className="w-full min-h-11 pl-10 pr-10 rounded-xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1F2937] text-sm text-slate-800 dark:text-[#F8FAFC] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-wbo-600 dark:focus:border-wbo-400 focus:ring-4 focus:ring-wbo-600/15 dark:focus:ring-wbo-400/20 outline-none transition-all"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Limpiar búsqueda"
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-700/50 transition-all"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              )}
             </div>
+
+            {/* Aviso de cupo de oficiales completo */}
+            {officialsComplete && (
+              <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/40">
+                <svg className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 m-0">
+                  Ya hay {MAX_OFFICIAL_JUDGES} jueces oficiales asignados. Podés seguir asignando jueces como evaluación o evaluador de árbitro.
+                </p>
+              </div>
+            )}
+
+            {/* Lista con altura máxima y scroll interno */}
+            {filteredJudges.length === 0 ? (
+              <div className="py-10 text-center">
+                <p className="text-sm font-semibold text-slate-500 dark:text-slate-400 m-0">
+                  No hay jueces disponibles{normalizedSearch ? ` para “${search.trim()}”` : ''}.
+                </p>
+                <p className="text-xs text-slate-400 dark:text-slate-500 mt-1 m-0">
+                  Los jueces inactivos y los ya asignados no aparecen en esta lista.
+                </p>
+              </div>
+            ) : (
+              <ul className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1E293B] -mx-1 px-1">
+                {filteredJudges.map((j) => {
+                  const storedType = typeByJudge[j.id] || 'evaluation';
+                  // Si el cupo de oficiales se completó, no dejamos un "official"
+                  // previamente elegido: se muestra y se envía como evaluación.
+                  const type = officialsComplete && storedType === 'official' ? 'evaluation' : storedType;
+                  const isAssigning = assigningJudgeId === j.id;
+                  return (
+                    <li key={j.id} className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 py-3">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-red-700 to-red-900 text-white flex items-center justify-center text-[10px] font-bold shrink-0 shadow-sm">
+                          {j.name?.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '??'}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] truncate m-0">{j.name}</p>
+                          <p className="text-xs text-slate-400 dark:text-[#94A3B8] truncate m-0">{j.email}</p>
+                        </div>
+                        <span className="hidden sm:inline-flex shrink-0">{levelBadge(j.level)}</span>
+                      </div>
+
+                      <div className="flex items-center gap-2 sm:shrink-0">
+                        <label className="sr-only" htmlFor={`assignment-type-${j.id}`}>Tipo de asignación para {j.name}</label>
+                        <select
+                          id={`assignment-type-${j.id}`}
+                          value={type}
+                          onChange={(e) => setTypeFor(j.id, e.target.value)}
+                          disabled={isAssigning}
+                          className="min-h-11 flex-1 sm:flex-none sm:w-52 rounded-xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1F2937] px-3 text-sm font-medium text-slate-700 dark:text-[#E2E8F0] focus:border-wbo-600 dark:focus:border-wbo-400 focus:ring-4 focus:ring-wbo-600/15 outline-none transition-all disabled:opacity-50"
+                        >
+                          {ASSIGNMENT_TYPE_OPTIONS.map((opt) => (
+                            <option
+                              key={opt.value}
+                              value={opt.value}
+                              disabled={opt.value === 'official' && officialsComplete}
+                            >
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleAssignRow(j.id, type)}
+                          disabled={isAssigning}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 min-h-11 sm:w-28 bg-wbo-700 hover:bg-wbo-800 text-white rounded-xl text-xs font-bold shadow-sm hover:shadow-md active:scale-[0.98] transition-all duration-250 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:shadow-sm"
+                        >
+                          {isAssigning ? (
+                            'Asignando…'
+                          ) : (
+                            <>
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                              </svg>
+                              Asignar
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         </div>
       )}
@@ -494,13 +570,29 @@ const AssignJudges = () => {
             </svg>
           </div>
           <p className="text-sm font-semibold text-slate-500 dark:text-slate-400 m-0">
-            The maximum of {MAX_JUDGES} judges has been reached.
+            Se alcanzó el máximo de {MAX_JUDGES} jueces asignados a esta pelea.
           </p>
         </div>
       )}
 
       {/* ── Assigned Judges ── */}
       <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] shadow-sm overflow-hidden transition-all duration-250 hover:shadow-md">
+        <div className="px-5 py-3.5 bg-slate-50 dark:bg-[#0B1120] border-b border-slate-200 dark:border-[#1E293B] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 flex items-center justify-center">
+              <svg className="w-4 h-4 text-emerald-600 dark:text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-700 dark:text-[#F8FAFC] m-0">Asignados</h3>
+              <p className="text-[11px] text-slate-400 dark:text-[#64748B] m-0">Jueces designados para esta pelea.</p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 shrink-0">
+            Total asignados: {totalAssigned}
+          </span>
+        </div>
         {assignments.length === 0 ? (
           <div className="p-12 text-center">
             <div className="w-12 h-12 rounded-xl bg-slate-50 dark:bg-slate-700/50 flex items-center justify-center mx-auto mb-3">

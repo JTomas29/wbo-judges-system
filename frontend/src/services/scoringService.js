@@ -9,7 +9,7 @@
 import axios from 'axios';
 
 // URL base del backend desde variable de entorno.
-const API_URL = import.meta.env.VITE_API_URL;
+const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 // GET /fights/:fightId/scorecards/mine — Header Bearer.
 // Retorna la tarjeta de puntuación del juez actual para esa pelea (o 404 si

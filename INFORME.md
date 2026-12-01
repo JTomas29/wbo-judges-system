@@ -48,7 +48,7 @@ En producción **Express sirve el build del frontend y la API en una sola URL** 
 
 ## 4. Base de datos
 
-19 migraciones SQL evolutivas (`backend/database/migration_0*.sql`), aplicadas por `setup_db.sh`. Modelo principal (`schema.sql`):
+24 migraciones SQL evolutivas (`backend/database/migration_0*.sql`), aplicadas por `migrate.sh`; `setup_db.sh` orquesta el bootstrap. El runner registra checksums, adopta bases existentes sólo tras verificar efectos y no reejecuta migraciones ya presentes. Modelo principal (`schema.sql`):
 
 - **users** (admin / supervisor / judge, `level`: junior/senior/elite)
 - **fights** (peleas; rounds 4/6/8/10/12; estado pending→active→completed→analyzed/cancelled; result_type, referee asignado)

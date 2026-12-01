@@ -8,6 +8,7 @@ const OfficialJudgeCard = require('../models/OfficialJudgeCard');
 const Fight = require('../models/Fight');
 const User = require('../models/User');
 const JudgeAssignment = require('../models/JudgeAssignment');
+const { validateRoundScore } = require('../utils/scoringRules');
 
 // Tipos de resultado que terminan la pelea antes de completar los asaltos.
 const EARLY_RESULT_TYPES = ['ko', 'tko', 'rtd', 'dq', 'nc'];
@@ -43,15 +44,13 @@ const validateRounds = (rounds, totalRounds) => {
     }
     seen.add(rn);
 
-    // Puntajes enteros entre 1 y 10 (sistema 10-point-must).
+    // Puntajes: cada uno debe ser uno de {6, 7, 8, 9, 10} (sin 10-point-must).
+    const scoreCheck = validateRoundScore(r.score_red, r.score_blue);
+    if (!scoreCheck.valid) {
+      return { error: `Round ${r.round_number}: ${scoreCheck.message}` };
+    }
     const sRed = Number(r.score_red);
     const sBlue = Number(r.score_blue);
-    if (sRed < 1 || sRed > 10 || !Number.isInteger(sRed)) {
-      return { error: `score_red del round ${r.round_number} debe ser un entero entre 1 y 10.` };
-    }
-    if (sBlue < 1 || sBlue > 10 || !Number.isInteger(sBlue)) {
-      return { error: `score_blue del round ${r.round_number} debe ser un entero entre 1 y 10.` };
-    }
 
     // Descuentos opcionales de 0 a 2 puntos por boxeador.
     const dRed = r.point_deduction_red === undefined || r.point_deduction_red === null || r.point_deduction_red === '' ? 0 : Number(r.point_deduction_red);

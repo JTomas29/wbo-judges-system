@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { getRefereeEvaluation, createRefereeEvaluation, updateRefereeEvaluation, deleteRefereeEvaluation } from '../../services/refereeEvaluationService';
 import { useAuth } from '../../context/AuthContext';
 import { Skeleton } from '../common/Skeletons';
@@ -6,104 +6,90 @@ import { RefereeIcon } from '../common/icons';
 
 // ─── RefereeEvaluation ──────────────────────────────────────────────────────────
 // Módulo de evaluación del árbitro dentro del detalle de una pelea (fight).
-// Permite crear, ver, editar y borrar la calificación del árbitro (estrellas 1-5,
-// cada estrella = 2 puntos sobre 10, comentarios opcionales hasta 500 caracteres).
+// Permite crear, ver, editar y borrar la evaluación del árbitro. La evaluación se
+// compone de CUATRO criterios (Posicionamiento, Reglamento, Manejo del ring,
+// Visión), cada uno con un puntaje entero 1-10 y un comentario opcional (hasta
+// 500 caracteres).
+// El puntaje final es el PROMEDIO de los cuatro, con dos decimales; lo calcula el
+// backend y aquí sólo se previsualiza.
 // CONTEXTOS Y SERVICIOS:
 //   - useAuth(): usa user (rol) y token para autorización y llamadas autenticadas.
 //   - refereeEvaluationService: CRUD de la evaluación (get/create/update/delete).
-// Acceso: sólo el SUPERVISOR que creó la pelea (fight.created_by === user.id) y
-// sólo cuando la pelea ya finalizó (completed/analyzed). Jueces y admins no ven la sección.
+// Acceso: el SUPERVISOR que creó la pelea (fight.created_by === user.id) o un
+// ADMIN, y sólo cuando la pelea ya finalizó (completed/analyzed). Los jueces no
+// ven la sección.
 // ───────────────────────────────────────────────────────────────────────────────
 
 // Da formato legible a la fecha de creación de la evaluación (o "—" si no existe)
 const formatDate = (d) => d ? new Date(d).toLocaleDateString('en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 
-// Sistema de estrellas para la calificación del árbitro.
-// Cada estrella equivale a 2 puntos internos: score = estrellas × 2
-const STAR_LABELS = {
-  0: 'Select a rating',
-  1: 'Very poor',
-  2: 'Poor',
-  3: 'Fair',
-  4: 'Good',
-  5: 'Excellent',
+// Orden canónico de los cuatro criterios de la evaluación. `key` es la clave
+// interna en el formulario; `scoreField`/`commentField` son las columnas que
+// devuelve y espera la API.
+const CRITERIA = [
+  { key: 'positioning',     label: 'Posicionamiento', scoreField: 'positioning_score',     commentField: 'positioning_comment',     placeholder: 'Observaciones sobre el posicionamiento del árbitro en el ring...' },
+  { key: 'rules',           label: 'Reglamento',      scoreField: 'rules_score',           commentField: 'rules_comment',           placeholder: 'Observaciones sobre el conocimiento y la aplicación del reglamento...' },
+  { key: 'ring_management', label: 'Manejo del ring', scoreField: 'ring_management_score', commentField: 'ring_management_comment', placeholder: 'Observaciones sobre el manejo de la pelea y de los boxeadores...' },
+  { key: 'vision',          label: 'Visión',          scoreField: 'vision_score',          commentField: 'vision_comment',          placeholder: 'Observaciones sobre la visión y lectura de la acción...' },
+];
+
+const MAX_COMMENT = 500;
+
+// Formularios vacíos por defecto
+const EMPTY_SCORES = { positioning: '', rules: '', ring_management: '', vision: '' };
+const EMPTY_COMMENTS = { positioning: '', rules: '', ring_management: '', vision: '' };
+
+// Carga el estado del formulario (puntajes y comentarios por criterio) desde una
+// evaluación persistida. Los puntajes se guardan como string para los inputs.
+const scoresFromEvaluation = (ev) => {
+  if (!ev) return { ...EMPTY_SCORES };
+  const next = { ...EMPTY_SCORES };
+  CRITERIA.forEach((c) => {
+    const v = ev[c.scoreField];
+    next[c.key] = v === null || v === undefined ? '' : String(v);
+  });
+  return next;
 };
 
-const starLabel = (n) => STAR_LABELS[n] || STAR_LABELS[0];
-
-// Convierte un score guardado (2, 4, 6, 8, 10) al número de estrellas (1-5)
-const scoreToStars = (score) => {
-  const n = parseInt(score, 10);
-  if (!Number.isInteger(n) || n < 1) return 0;
-  return Math.min(5, Math.max(1, Math.round(n / 2)));
+const commentsFromEvaluation = (ev) => {
+  if (!ev) return { ...EMPTY_COMMENTS };
+  const next = { ...EMPTY_COMMENTS };
+  CRITERIA.forEach((c) => {
+    next[c.key] = ev[c.commentField] || '';
+  });
+  return next;
 };
 
-// Renderiza una estrella del puntaje; filled controla relleno y color
-const StarIcon = ({ filled }) => (
-  <svg
-    viewBox="0 0 24 24"
-    fill={filled ? 'currentColor' : 'none'}
-    stroke="currentColor"
-    strokeWidth="1.5"
-    aria-hidden="true"
-    className={`w-8 h-8 sm:w-10 sm:h-10 transition-all duration-150 ${filled ? 'text-amber-400 drop-shadow-sm' : 'text-slate-300 dark:text-slate-600'}`}
-  >
-    <path strokeLinecap="round" strokeLinejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
-  </svg>
-);
+// Puntaje final = promedio de los cuatro puntajes, con dos decimales. Devuelve
+// null si algún puntaje no es un entero válido entre 1 y 10 (no previsualiza).
+const computeFinal = (scores) => {
+  const vals = CRITERIA.map((c) => Number(scores[c.key]));
+  if (vals.some((v) => !Number.isInteger(v) || v < 1 || v > 10)) return null;
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  return Math.round(avg * 100) / 100;
+};
 
-// Control de calificación accesible (radiogroup de 5 estrellas):
-// soporta hover, foco por flechas/Home/End, clic y estado deshabilitado
-const StarRating = ({ value = 0, onChange, disabled = false, name }) => {
-  // Estado interno de la calificación
-  const [hover, setHover] = useState(0);       // estrella bajo el mouse (previsualización)
-  const [focusStar, setFocusStar] = useState(0); // estrella con foco de teclado
-  const starRefs = useRef({});                 // refs a cada botón (para mover el foco)
-  const effective = hover || value;            // valor visual: hover si hay, si no el valor real
-
-  // Mueve el foco/hover a la estrella `next` (clamp 1-5) y la enfoca
-  const move = (next) => {
-    const clamped = Math.min(5, Math.max(1, next));
-    setFocusStar(clamped);
-    setHover(clamped);
-    const el = starRefs.current[clamped];
-    if (el) el.focus();
-  };
-
-  // Navegación por teclado: ←/→ mueven, Home/End van al extremo
-  const handleKeyDown = (e, star) => {
-    if (disabled) return;
-    if (e.key === 'ArrowRight') { e.preventDefault(); move(star + 1); }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); move(star - 1); }
-    else if (e.key === 'Home') { e.preventDefault(); move(1); }
-    else if (e.key === 'End') { e.preventDefault(); move(5); }
-  };
-
-  return (
-    <div role="radiogroup" aria-label={name || 'Rating'}>
-      <div className="inline-flex items-center gap-1" onMouseLeave={() => setHover(0)}>
-        {[1, 2, 3, 4, 5].map((n) => (
-          <button
-            key={n}
-            ref={(el) => { starRefs.current[n] = el; }}
-            type="button"
-            role="radio"
-            aria-checked={value === n}
-            aria-label={`${n} ${n === 1 ? 'star' : 'stars'}: ${STAR_LABELS[n]}`}
-            tabIndex={focusStar === n || (focusStar === 0 && n === 1) ? 0 : -1}
-            disabled={disabled}
-            onClick={() => { setFocusStar(n); setHover(0); if (onChange) onChange(n); }}
-            onFocus={() => setFocusStar(n)}
-            onMouseEnter={() => { if (!disabled) setHover(n); }}
-            onKeyDown={(e) => handleKeyDown(e, n)}
-            className={`min-w-11 min-h-11 sm:min-w-0 sm:min-h-0 p-1 rounded-lg transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-amber-400/60 ${disabled ? 'cursor-default opacity-70' : 'cursor-pointer hover:scale-105'}`}
-          >
-            <StarIcon filled={n <= effective} />
-          </button>
-        ))}
-      </div>
-    </div>
-  );
+// Valida el formulario completo. Devuelve un mensaje de error o null si es válido.
+const validateForm = (scores, comments) => {
+  for (const c of CRITERIA) {
+    const raw = scores[c.key];
+    if (raw === '' || raw === null || raw === undefined) {
+      return `El puntaje de ${c.label} es obligatorio`;
+    }
+    const num = Number(raw);
+    if (!Number.isInteger(num)) {
+      return `El puntaje de ${c.label} debe ser un número entero entre 1 y 10 (sin decimales)`;
+    }
+    if (num < 1 || num > 10) {
+      return `El puntaje de ${c.label} debe estar entre 1 y 10`;
+    }
+  }
+  for (const c of CRITERIA) {
+    if ((comments[c.key] || '').length > MAX_COMMENT) {
+      return `El comentario de ${c.label} no puede exceder los ${MAX_COMMENT} caracteres`;
+    }
+  }
+  return null;
 };
 
 // Sección principal de evaluación del árbitro.
@@ -121,19 +107,20 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
   const [saveError, setSaveError] = useState(null);       // error al guardar
   const [deleteError, setDeleteError] = useState(null);   // error al borrar
 
-  // Form state
-  const [formStars, setFormStars] = useState(0);
-  const [formComments, setFormComments] = useState('');
+  // Form state: puntajes y comentarios por criterio
+  const [formScores, setFormScores] = useState({ ...EMPTY_SCORES });
+  const [formComments, setFormComments] = useState({ ...EMPTY_COMMENTS });
 
   const isSupervisor = user?.role === 'supervisor';
   const isAdmin = user?.role === 'admin';
   const isJudge = user?.role === 'judge';
-  // Único usuario autorizado: el SUPERVISOR de la pelea (quien la creó)
+  // Autorizados: el SUPERVISOR de la pelea (quien la creó) o un ADMIN
   const isFightSupervisor = isSupervisor && Number(fight?.created_by) === Number(user?.id);
   // La evaluación está disponible una vez finalizada la pelea (completed o analyzed)
   const isFightFinalized = fight?.status === 'completed' || fight?.status === 'analyzed';
-  const canEdit = isFightSupervisor && isFightFinalized;
-  const canView = isFightSupervisor && isFightFinalized;
+  const canManage = (isFightSupervisor || isAdmin) && isFightFinalized;
+  const canEdit = canManage;
+  const canView = canManage;
 
   // Carga la evaluación existente. Si el backend responde 404 (nunca se creó),
   // deja el estado en "sin evaluación" para poder crearla; otros errores se muestran.
@@ -143,13 +130,13 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
     try {
       const res = await getRefereeEvaluation(fight.id, token);
       setEvaluation(res.data);
-      setFormStars(scoreToStars(res.data.score));
-      setFormComments(res.data.comments || '');
+      setFormScores(scoresFromEvaluation(res.data));
+      setFormComments(commentsFromEvaluation(res.data));
     } catch (err) {
       if (err.response?.status === 404) {
         setEvaluation(null);
-        setFormStars(0);
-        setFormComments('');
+        setFormScores({ ...EMPTY_SCORES });
+        setFormComments({ ...EMPTY_COMMENTS });
       } else {
         setError(err.response?.data?.message || 'Failed to load evaluation');
       }
@@ -170,34 +157,36 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
   // Juez no puede ver esta sección
   if (isJudge) return null;
 
-  // Solo el supervisor de la pelea puede ver/editar la evaluación del árbitro
-  if (isAdmin) return null;
+  // Solo el supervisor de la pelea o un admin pueden ver/editar la evaluación
   if (isSupervisor && !isFightSupervisor) return null;
+  if (!isSupervisor && !isAdmin) return null;
 
-  // Guarda la evaluación: valida estrellas (1-5) y longitud de comentarios,
-  // luego crea (sin evaluation.id) o actualiza (con id) según corresponda
+  // Arma el payload de la API a partir del formulario: puntajes numéricos y
+  // comentarios (null cuando están vacíos).
+  const buildPayload = () => {
+    const payload = {};
+    CRITERIA.forEach((c) => {
+      payload[c.scoreField] = Number(formScores[c.key]);
+      payload[c.commentField] = (formComments[c.key] || '').trim() || null;
+    });
+    return payload;
+  };
+
+  // Guarda la evaluación: valida los cuatro puntajes y comentarios, luego crea
+  // (sin evaluation.id) o actualiza (con id) según corresponda
   const handleSave = async () => {
     setSaveError(null);
 
-    if (!formStars || formStars < 1 || formStars > 5) {
-      setSaveError('You must select between 1 and 5 stars');
-      return;
-    }
-    const scoreNum = formStars * 2;
-
-    if (formComments && formComments.length > 500) {
-      setSaveError('Comments cannot exceed 500 characters');
+    const validationError = validateForm(formScores, formComments);
+    if (validationError) {
+      setSaveError(validationError);
       return;
     }
 
     setSaving(true);
     try {
       if (evaluation?.id) {
-        const res = await updateRefereeEvaluation(evaluation.id, {
-          score: scoreNum,
-          point_deduction: 0,
-          comments: formComments || null,
-        }, token);
+        const res = await updateRefereeEvaluation(evaluation.id, buildPayload(), token);
         setEvaluation(res.data);
         setEditing(false);
         if (onEvaluationChange) onEvaluationChange(res.data);
@@ -205,9 +194,7 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
         const res = await createRefereeEvaluation({
           fight_id: fight.id,
           referee_id: fight.referee?.id,
-          score: scoreNum,
-          point_deduction: 0,
-          comments: formComments || null,
+          ...buildPayload(),
         }, token);
         setEvaluation(res.data);
         setEditing(false);
@@ -223,8 +210,8 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
   // Abre el modo edición precargando los datos actuales en el formulario
   const handleEdit = () => {
     if (evaluation) {
-      setFormStars(scoreToStars(evaluation.score));
-      setFormComments(evaluation.comments || '');
+      setFormScores(scoresFromEvaluation(evaluation));
+      setFormComments(commentsFromEvaluation(evaluation));
     }
     setEditing(true);
   };
@@ -232,11 +219,11 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
   // Cancela la edición y restaura el formulario a los valores guardados (o vacíos)
   const handleCancel = () => {
     if (evaluation) {
-      setFormStars(scoreToStars(evaluation.score));
-      setFormComments(evaluation.comments || '');
+      setFormScores(scoresFromEvaluation(evaluation));
+      setFormComments(commentsFromEvaluation(evaluation));
     } else {
-      setFormStars(0);
-      setFormComments('');
+      setFormScores({ ...EMPTY_SCORES });
+      setFormComments({ ...EMPTY_COMMENTS });
     }
     setEditing(false);
     setSaveError(null);
@@ -252,8 +239,8 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
     try {
       await deleteRefereeEvaluation(evaluation.id, token);
       setEvaluation(null);
-      setFormStars(0);
-      setFormComments('');
+      setFormScores({ ...EMPTY_SCORES });
+      setFormComments({ ...EMPTY_COMMENTS });
       setEditing(false);
       if (onEvaluationChange) onEvaluationChange(null);
     } catch (err) {
@@ -263,7 +250,7 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
     }
   };
 
-  const finalScore = (formStars || 0) * 2;
+  const previewFinal = computeFinal(formScores);
 
   if (!canView) return null;
 
@@ -321,14 +308,14 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
 
   // Modo visualización (read-only)
   if (!editing && evaluation) {
+    // Las evaluaciones creadas con la versión anterior no tienen criterios
+    const hasCriteria = evaluation.positioning_score !== null && evaluation.positioning_score !== undefined;
     return (
       <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] border-t-[3px] border-t-wbo-500 shadow-sm p-5 transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-wbo-50 dark:bg-wbo-900/20 flex items-center justify-center shrink-0">
-              <svg className="w-5 h-5 text-wbo-700 dark:text-wbo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.5">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
-              </svg>
+              <RefereeIcon className="w-5 h-5 text-wbo-700 dark:text-wbo-400" />
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] m-0">Referee Evaluation</h3>
@@ -368,233 +355,158 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-          <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 dark:bg-[#1F2937] border border-slate-100 dark:border-[#1E293B]">
-            <div className="w-9 h-9 rounded-lg bg-wbo-100 dark:bg-wbo-900/30 flex items-center justify-center shrink-0">
-              <svg className="w-4 h-4 text-wbo-700 dark:text-wbo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
-              </svg>
+        {hasCriteria ? (
+          <>
+            {/* Puntajes por criterio */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+              {CRITERIA.map((c) => {
+                const comment = evaluation[c.commentField];
+                return (
+                  <div key={c.key} className="p-3 rounded-xl bg-slate-50 dark:bg-[#1F2937] border border-slate-100 dark:border-[#1E293B]">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider m-0">{c.label}</p>
+                      <span className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] tabular-nums">{evaluation[c.scoreField]}/10</span>
+                    </div>
+                    {comment && (
+                      <p className="text-xs text-slate-600 dark:text-[#94A3B8] leading-relaxed m-0 mt-1">{comment}</p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-            <div className="min-w-0">
-              <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider mb-0.5">Rating</p>
-              <p className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] truncate">{evaluation.score}/10</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-3 p-3 rounded-xl bg-wbo-50 dark:bg-wbo-900/20 border border-wbo-100 dark:border-wbo-800/30">
-            <div className="w-9 h-9 rounded-lg bg-wbo-200 dark:bg-wbo-800/40 flex items-center justify-center shrink-0">
-              <svg className="w-4 h-4 text-wbo-700 dark:text-wbo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            <div className="min-w-0">
-              <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider mb-0.5">Final Score</p>
-              <p className="text-lg font-extrabold text-wbo-700 dark:text-wbo-300 truncate">{evaluation.final_score}</p>
-            </div>
-          </div>
-        </div>
 
-        {evaluation.comments && (
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1F2937] border border-slate-100 dark:border-[#1E293B]">
-            <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider mb-1">Comments</p>
-            <p className="text-sm text-slate-700 dark:text-[#94A3B8] leading-relaxed m-0">{evaluation.comments}</p>
+            {/* Puntaje final (promedio de los cuatro criterios) */}
+            <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-wbo-50 dark:bg-wbo-900/20 border border-wbo-100 dark:border-wbo-800/30">
+              <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider m-0">Final Score</p>
+              <span className="text-lg font-extrabold text-wbo-700 dark:text-wbo-300 tabular-nums">{Number(evaluation.final_score).toFixed(2)}/10</span>
+            </div>
+          </>
+        ) : (
+          /* Evaluación histórica (registrada con la versión anterior, sin criterios) */
+          <div className="space-y-3">
+            <div className="inline-flex items-center text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/30 rounded-lg px-2.5 py-1 uppercase tracking-wider">
+              Historical evaluation
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 dark:bg-[#1F2937] border border-slate-100 dark:border-[#1E293B]">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider mb-0.5">Rating</p>
+                  <p className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] truncate">{evaluation.score}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-wbo-50 dark:bg-wbo-900/20 border border-wbo-100 dark:border-wbo-800/30">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider mb-0.5">Final Score</p>
+                  <p className="text-lg font-extrabold text-wbo-700 dark:text-wbo-300 truncate">{evaluation.final_score}</p>
+                </div>
+              </div>
+            </div>
+            {evaluation.comments && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1F2937] border border-slate-100 dark:border-[#1E293B]">
+                <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider mb-1">Comments</p>
+                <p className="text-sm text-slate-700 dark:text-[#94A3B8] leading-relaxed m-0">{evaluation.comments}</p>
+              </div>
+            )}
           </div>
         )}
       </div>
     );
   }
 
-  // No hay evaluación todavía y el usuario puede crearla
-  if (!evaluation && canEdit) {
-    return (
-      <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] border-t-[3px] border-t-wbo-500 shadow-sm p-5 transition-all duration-200">
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-xl bg-wbo-50 dark:bg-wbo-900/20 flex items-center justify-center shrink-0">
-            <RefereeIcon className="w-5 h-5 text-wbo-700 dark:text-wbo-400" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] m-0">Referee Evaluation</h3>
-            <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] m-0 mt-0.5">Complete the referee evaluation for this fight</p>
-          </div>
+  // Formulario (crear o editar), reutilizado en ambos modos
+  const renderForm = (isEditing) => (
+    <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] border-t-[3px] border-t-wbo-500 shadow-sm p-5 transition-all duration-200">
+      <div className="flex items-center gap-3 mb-5">
+        <div className="w-10 h-10 rounded-xl bg-wbo-50 dark:bg-wbo-900/20 flex items-center justify-center shrink-0">
+          <RefereeIcon className="w-5 h-5 text-wbo-700 dark:text-wbo-400" />
         </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-          {/* Calificación */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-[#94A3B8] uppercase tracking-wider mb-1.5">
-              Rating <span className="text-red-500">*</span>
-            </label>
-            <div className="flex justify-center sm:justify-start">
-              <StarRating value={formStars} onChange={setFormStars} name="Referee rating" />
-            </div>
-            <div className="flex flex-wrap justify-center sm:justify-start items-center gap-2 mt-2">
-              <span className={`text-sm font-bold ${formStars ? 'text-slate-800 dark:text-[#F8FAFC]' : 'text-slate-400 dark:text-slate-500'}`}>
-                {starLabel(formStars)}
-              </span>
-              <span className="inline-flex items-center text-xs font-bold text-wbo-700 dark:text-wbo-400 bg-wbo-50 dark:bg-wbo-900/20 border border-wbo-100 dark:border-wbo-800/30 rounded-lg px-2.5 py-1 tabular-nums">
-                Score: {formStars ? formStars * 2 : '—'}/10
-              </span>
-            </div>
-          </div>
-
-          {/* Puntaje Final */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-[#94A3B8] uppercase tracking-wider mb-1.5">
-              Final Score
-            </label>
-            <div className="w-full px-3.5 py-2.5 border border-wbo-200 dark:border-wbo-800/30 rounded-xl text-sm bg-wbo-50 dark:bg-wbo-900/20 text-wbo-700 dark:text-wbo-300 font-bold flex items-center">
-              {finalScore}
-            </div>
-          </div>
+        <div>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] m-0">
+            {isEditing ? 'Edit Referee Evaluation' : 'Referee Evaluation'}
+          </h3>
+          <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] m-0 mt-0.5">
+            {isEditing ? 'Modify the referee evaluation' : 'Complete the referee evaluation for this fight'}
+          </p>
         </div>
+      </div>
 
-        {/* Comentarios */}
-        <div className="mb-4">
-          <label className="block text-xs font-semibold text-slate-700 dark:text-[#94A3B8] uppercase tracking-wider mb-1.5">
-            Comments <span className="text-slate-400 font-normal">(optional, max 500 characters)</span>
-          </label>
-          <textarea
-            value={formComments}
-            onChange={(e) => {
-              if (e.target.value.length <= 500) {
-                setFormComments(e.target.value);
-              }
-            }}
-            rows={3}
-            placeholder="Observations about the referee performance..."
-            className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-[#1E293B] rounded-xl text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-wbo-500/30 resize-none bg-white dark:bg-[#0B1120] text-slate-900 dark:text-[#F8FAFC] placeholder-slate-400 dark:placeholder-slate-500"
-          />
-          <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 text-right">{formComments.length}/500</p>
-        </div>
-
-        {saveError && (
-          <div className="mb-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/30 rounded-xl px-4 py-2.5">
-            <p className="text-xs font-semibold text-red-700 dark:text-red-300 m-0">{saveError}</p>
+      <div className="space-y-4 mb-4">
+        {CRITERIA.map((c) => (
+          <div key={c.key}>
+            <div className="flex items-center justify-between gap-3 mb-1.5">
+              <label htmlFor={`ref-eval-${c.key}`} className="block text-xs font-semibold text-slate-700 dark:text-[#94A3B8] uppercase tracking-wider">
+                {c.label} <span className="text-red-500">*</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id={`ref-eval-${c.key}`}
+                  type="number"
+                  min="1"
+                  max="10"
+                  step="1"
+                  inputMode="numeric"
+                  value={formScores[c.key]}
+                  onChange={(e) => setFormScores((s) => ({ ...s, [c.key]: e.target.value }))}
+                  placeholder="1-10"
+                  className="w-20 px-3 py-2 border border-slate-200 dark:border-[#1E293B] rounded-xl text-base sm:text-sm text-center focus:outline-none focus:ring-2 focus:ring-wbo-500/30 bg-white dark:bg-[#0B1120] text-slate-900 dark:text-[#F8FAFC] placeholder-slate-400 dark:placeholder-slate-500"
+                />
+                <span className="text-xs font-semibold text-slate-400 dark:text-[#94A3B8]">/ 10</span>
+              </div>
+            </div>
+            <textarea
+              value={formComments[c.key]}
+              onChange={(e) => {
+                if (e.target.value.length <= MAX_COMMENT) {
+                  setFormComments((s) => ({ ...s, [c.key]: e.target.value }));
+                }
+              }}
+              rows={2}
+              placeholder={c.placeholder}
+              className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-[#1E293B] rounded-xl text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-wbo-500/30 resize-none bg-white dark:bg-[#0B1120] text-slate-900 dark:text-[#F8FAFC] placeholder-slate-400 dark:placeholder-slate-500"
+            />
+            <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 text-right">{(formComments[c.key] || '').length}/{MAX_COMMENT}</p>
           </div>
-        )}
+        ))}
+      </div>
 
-        <div className="flex flex-col sm:flex-row gap-3">
-          <button
-            disabled={saving}
-            onClick={handleSave}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-11 bg-wbo-600 text-white rounded-xl text-sm font-semibold hover:bg-wbo-700 transition-all shadow-sm hover:shadow-md disabled:opacity-40"
-          >
-            {saving ? (
-              <>
-                <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" />
-                Saving...
-              </>
-            ) : (
-              <>
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                </svg>
-                {evaluation?.id ? 'Update evaluation' : 'Save evaluation'}
-              </>
-            )}
-          </button>
-          {evaluation?.id && (
-            <button
-              disabled={saving}
-              onClick={handleCancel}
-              className="inline-flex items-center justify-center px-5 py-2.5 min-h-11 border border-slate-300 dark:border-[#1E293B] text-slate-700 dark:text-[#94A3B8] rounded-xl text-sm font-semibold hover:bg-slate-50 dark:hover:bg-[#1E293B] transition-all"
-            >
-              Cancel
-            </button>
+      {/* Puntaje final previsualizado (calculado, no editable) */}
+      <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-wbo-50 dark:bg-wbo-900/20 border border-wbo-100 dark:border-wbo-800/30 mb-4">
+        <div>
+          <p className="text-[10px] font-semibold text-slate-400 dark:text-[#94A3B8] uppercase tracking-wider m-0">Final Score (average)</p>
+          <p className="text-[10px] text-slate-400 dark:text-slate-500 m-0 mt-0.5">Calculated automatically from the four criteria</p>
+        </div>
+        <span className="text-lg font-extrabold text-wbo-700 dark:text-wbo-300 tabular-nums">
+          {previewFinal !== null ? `${previewFinal.toFixed(2)}/10` : '—'}
+        </span>
+      </div>
+
+      {saveError && (
+        <div className="mb-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/30 rounded-xl px-4 py-2.5">
+          <p className="text-xs font-semibold text-red-700 dark:text-red-300 m-0">{saveError}</p>
+        </div>
+      )}
+
+      <div className="flex flex-col sm:flex-row gap-3">
+        <button
+          disabled={saving}
+          onClick={handleSave}
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-11 bg-wbo-600 text-white rounded-xl text-sm font-semibold hover:bg-wbo-700 transition-all shadow-sm hover:shadow-md disabled:opacity-40"
+        >
+          {saving ? (
+            <>
+              <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" />
+              Saving...
+            </>
+          ) : (
+            <>
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+              {isEditing ? 'Update evaluation' : 'Save evaluation'}
+            </>
           )}
-        </div>
-      </div>
-    );
-  }
-
-  // Modo edición
-  if (editing && canEdit) {
-    return (
-      <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] border-t-[3px] border-t-wbo-500 shadow-sm p-5 transition-all duration-200">
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-xl bg-wbo-50 dark:bg-wbo-900/20 flex items-center justify-center shrink-0">
-            <RefereeIcon className="w-5 h-5 text-wbo-700 dark:text-wbo-400" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] m-0">Edit Referee Evaluation</h3>
-            <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] m-0 mt-0.5">Modify the referee evaluation</p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-          {/* Calificación */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-[#94A3B8] uppercase tracking-wider mb-1.5">
-              Rating <span className="text-red-500">*</span>
-            </label>
-            <div className="flex justify-center sm:justify-start">
-              <StarRating value={formStars} onChange={setFormStars} name="Referee rating" />
-            </div>
-            <div className="flex flex-wrap justify-center sm:justify-start items-center gap-2 mt-2">
-              <span className={`text-sm font-bold ${formStars ? 'text-slate-800 dark:text-[#F8FAFC]' : 'text-slate-400 dark:text-slate-500'}`}>
-                {starLabel(formStars)}
-              </span>
-              <span className="inline-flex items-center text-xs font-bold text-wbo-700 dark:text-wbo-400 bg-wbo-50 dark:bg-wbo-900/20 border border-wbo-100 dark:border-wbo-800/30 rounded-lg px-2.5 py-1 tabular-nums">
-                Score: {formStars ? formStars * 2 : '—'}/10
-              </span>
-            </div>
-          </div>
-
-          {/* Puntaje Final */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-[#94A3B8] uppercase tracking-wider mb-1.5">
-              Final Score
-            </label>
-            <div className="w-full px-3.5 py-2.5 border border-wbo-200 dark:border-wbo-800/30 rounded-xl text-sm bg-wbo-50 dark:bg-wbo-900/20 text-wbo-700 dark:text-wbo-300 font-bold flex items-center">
-              {finalScore}
-            </div>
-          </div>
-        </div>
-
-        {/* Comentarios */}
-        <div className="mb-4">
-          <label className="block text-xs font-semibold text-slate-700 dark:text-[#94A3B8] uppercase tracking-wider mb-1.5">
-            Comments <span className="text-slate-400 font-normal">(optional, max 500 characters)</span>
-          </label>
-          <textarea
-            value={formComments}
-            onChange={(e) => {
-              if (e.target.value.length <= 500) {
-                setFormComments(e.target.value);
-              }
-            }}
-            rows={3}
-            placeholder="Observations about the referee performance..."
-            className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-[#1E293B] rounded-xl text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-wbo-500/30 resize-none bg-white dark:bg-[#0B1120] text-slate-900 dark:text-[#F8FAFC] placeholder-slate-400 dark:placeholder-slate-500"
-          />
-          <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 text-right">{formComments.length}/500</p>
-        </div>
-
-        {saveError && (
-          <div className="mb-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/30 rounded-xl px-4 py-2.5">
-            <p className="text-xs font-semibold text-red-700 dark:text-red-300 m-0">{saveError}</p>
-          </div>
-        )}
-
-        <div className="flex flex-col sm:flex-row gap-3">
-          <button
-            disabled={saving}
-            onClick={handleSave}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-11 bg-wbo-600 text-white rounded-xl text-sm font-semibold hover:bg-wbo-700 transition-all shadow-sm hover:shadow-md disabled:opacity-40"
-          >
-            {saving ? (
-              <>
-                <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" />
-                Saving...
-              </>
-            ) : (
-              <>
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                </svg>
-                Update evaluation
-              </>
-            )}
-          </button>
+        </button>
+        {(isEditing || evaluation?.id) && (
           <button
             disabled={saving}
             onClick={handleCancel}
@@ -602,9 +514,19 @@ const RefereeEvaluationSection = ({ fight, onEvaluationChange }) => {
           >
             Cancel
           </button>
-        </div>
+        )}
       </div>
-    );
+    </div>
+  );
+
+  // No hay evaluación todavía y el usuario puede crearla
+  if (!evaluation && canEdit) {
+    return renderForm(false);
+  }
+
+  // Modo edición
+  if (editing && canEdit) {
+    return renderForm(true);
   }
 
   // Si no coincide ningún modo anterior (decisión de seguridad), no renderiza nada

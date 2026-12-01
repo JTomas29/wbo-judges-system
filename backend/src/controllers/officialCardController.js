@@ -5,6 +5,7 @@
 
 const OfficialCard = require('../models/OfficialCard');
 const Fight = require('../models/Fight');
+const { validateRoundScore } = require('../utils/scoringRules');
 
 // Tipos de resultado que cortan la pelea antes de completar los asaltos
 // previstos: en esos casos la tarjeta se mide hasta el round de finalización.
@@ -98,15 +99,13 @@ exports.create = async (req, res, next) => {
       }
       seen.add(rn);
 
-      // Puntajes 10-point-must: enteros entre 1 y 10.
+      // Puntajes: cada uno debe ser uno de {6, 7, 8, 9, 10} (sin 10-point-must).
+      const scoreCheck = validateRoundScore(r.score_red, r.score_blue);
+      if (!scoreCheck.valid) {
+        return res.status(400).json({ message: `Round ${r.round_number}: ${scoreCheck.message}` });
+      }
       const sRed = Number(r.score_red);
       const sBlue = Number(r.score_blue);
-      if (sRed < 1 || sRed > 10 || !Number.isInteger(sRed)) {
-        return res.status(400).json({ message: `score_red del round ${r.round_number} debe ser un entero entre 1 y 10.` });
-      }
-      if (sBlue < 1 || sBlue > 10 || !Number.isInteger(sBlue)) {
-        return res.status(400).json({ message: `score_blue del round ${r.round_number} debe ser un entero entre 1 y 10.` });
-      }
 
       // Descuentos opcionales (0, 1 o 2 puntos); los vacíos se interpretan como 0.
       const dRed = r.deduction_red === undefined || r.deduction_red === null || r.deduction_red === '' ? 0 : Number(r.deduction_red);

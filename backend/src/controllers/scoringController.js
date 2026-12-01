@@ -158,9 +158,9 @@ exports.saveRound = async (req, res, next) => {
     const sRed = Number(score_red);
     const sBlue = Number(score_blue);
 
-    // Sistema de boxeo 10-point-must: ambos puntajes enteros entre 6 y 10 y
-    // obligatoriamente uno de los dos con 10 puntos. Nunca se acepta un round
-    // sin puntaje base válido, sin importar el descuento.
+    // Cada puntaje base del round debe ser uno de {6, 7, 8, 9, 10}; no se
+    // exige el 10-point-must. Nunca se acepta un round sin puntaje base válido,
+    // sin importar el descuento.
     const scoreCheck = validateRoundScore(sRed, sBlue);
     if (!scoreCheck.valid) {
       return res.status(400).json({ message: scoreCheck.message, code: scoreCheck.code });

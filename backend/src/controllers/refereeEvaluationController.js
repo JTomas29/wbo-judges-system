@@ -1,7 +1,11 @@
 // ─── refereeEvaluationController.js — Evaluaciones de árbitros ───
-// Responsabilidad: gestión de las evaluaciones que el supervisor hace del
-// árbitro asignado a una pelea. La evaluación es única por pelea y sólo está
-// disponible una vez finalizada la misma.
+// Responsabilidad: gestión de las evaluaciones que el supervisor o un admin
+// hace del árbitro asignado a una pelea. La evaluación es única por par
+// (pelea, árbitro), sólo está disponible una vez finalizada la pelea y se
+// compone de CUATRO criterios:
+//   posición, reglamento, manejo del ring y visión.
+// Cada criterio tiene un puntaje entero (1-10) obligatorio y un comentario
+// opcional. El puntaje final (promedio de los cuatro) lo calcula el modelo.
 
 const RefereeEvaluation = require('../models/RefereeEvaluation');
 const Fight = require('../models/Fight');
@@ -17,17 +21,74 @@ const validateId = (id) => {
 // pelea: estado 'completed' (finalizada) o 'analyzed' (finalizada y analizada).
 const isFightFinalized = (status) => status === 'completed' || status === 'analyzed';
 
+// Los cuatro criterios, en el orden canónico: columna del puntaje, columna del
+// comentario y etiqueta en español usada en los mensajes de validación.
+const SCORE_FIELDS = [
+  { field: 'positioning_score',     commentField: 'positioning_comment',     label: 'Posicionamiento' },
+  { field: 'rules_score',           commentField: 'rules_comment',           label: 'Reglamento' },
+  { field: 'ring_management_score', commentField: 'ring_management_comment', label: 'Manejo del ring' },
+  { field: 'vision_score',          commentField: 'vision_comment',          label: 'Visión' },
+];
+const MAX_COMMENT = 500;
+
+// El supervisor que creó la pelea y cualquier administrador pueden gestionar
+// la evaluación del árbitro.
+const canManageFight = (fight, user) =>
+  user.role === 'admin' || Number(fight.created_by) === Number(user.id);
+
+// Valida el cuerpo de una evaluación: los cuatro puntajes son obligatorios,
+// enteros y entre 1 y 10 (se rechazan decimales, faltantes y fuera de rango).
+// Los comentarios son opcionales y no pueden exceder MAX_COMMENT caracteres.
+// Devuelve { scores, comments } o { error } con el primer problema encontrado.
+const parseEvaluationBody = (body) => {
+  const scores = {};
+  for (const { field, label } of SCORE_FIELDS) {
+    const raw = body[field];
+    if (raw === undefined || raw === null || raw === '') {
+      return { error: `El puntaje de ${label} es obligatorio` };
+    }
+    const num = Number(raw);
+    if (!Number.isInteger(num)) {
+      return { error: `El puntaje de ${label} debe ser un número entero entre 1 y 10 (sin decimales)` };
+    }
+    if (num < 1 || num > 10) {
+      return { error: `El puntaje de ${label} debe estar entre 1 y 10` };
+    }
+    scores[field] = num;
+  }
+
+  const comments = {};
+  for (const { commentField, label } of SCORE_FIELDS) {
+    const raw = body[commentField];
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+      comments[commentField] = null;
+      continue;
+    }
+    const text = String(raw);
+    if (text.length > MAX_COMMENT) {
+      return { error: `El comentario de ${label} no puede exceder los ${MAX_COMMENT} caracteres` };
+    }
+    comments[commentField] = text;
+  }
+
+  return { scores, comments };
+};
+
 // POST /api/referee-evaluations
 // Registra la evaluación del árbitro de una pelea.
-// Espera: req.body = { fight_id, referee_id, score, point_deduction, comments }.
-// Devuelve: 201 con la evaluación creada.
-// Errores: 400 (validaciones), 403 (no es el supervisor / referee no
-// coincide), 404 (pelea no encontrada), 409 (ya existe evaluación).
+// Espera: req.body = { fight_id, referee_id, positioning_score, rules_score,
+//                       ring_management_score, vision_score,
+//                       positioning_comment?, rules_comment?,
+//                       ring_management_comment?, vision_comment? }.
+// Devuelve: 201 con la evaluación creada (incluye final_score calculado).
+// Errores: 400 (validaciones), 403 (no es el supervisor ni admin / referee no
+// coincide), 404 (pelea no encontrada). Si ya existe una evaluación para la
+// pelea y el árbitro, se actualiza y se devuelve 200.
 exports.create = async (req, res, next) => {
   try {
-    const { fight_id, referee_id, score, point_deduction, comments } = req.body;
+    const { fight_id, referee_id } = req.body;
 
-    // Validaciones
+    // Validaciones de identificación de la pelea y el árbitro.
     if (!fight_id || !referee_id) {
       return res.status(400).json({ message: 'Faltan campos obligatorios: fight_id, referee_id' });
     }
@@ -42,9 +103,10 @@ exports.create = async (req, res, next) => {
       return res.status(404).json({ message: 'Pelea no encontrada' });
     }
 
-    // Solo el supervisor que creó la pelea puede evaluar al árbitro
-    if (Number(fight.created_by) !== Number(req.user.id)) {
-      return res.status(403).json({ message: 'Solo el supervisor de la pelea puede evaluar al árbitro' });
+    // Solo el supervisor que creó la pelea (o un administrador) puede evaluar
+    // al árbitro.
+    if (!canManageFight(fight, req.user)) {
+      return res.status(403).json({ message: 'Solo el supervisor de la pelea o un administrador pueden evaluar al árbitro' });
     }
 
     // El referee_id debe coincidir con el árbitro asignado a la pelea
@@ -57,36 +119,29 @@ exports.create = async (req, res, next) => {
       return res.status(400).json({ message: 'La pelea debe estar finalizada (completed o analyzed) para evaluar al árbitro' });
     }
 
-    // Verificar que no exista ya una evaluación para esta pelea
-    const existing = await RefereeEvaluation.findByFight(fightId);
+    // Validación de los cuatro puntajes y sus comentarios.
+    const parsed = parseEvaluationBody(req.body);
+    if (parsed.error) {
+      return res.status(400).json({ message: parsed.error });
+    }
+
+    // Si ya existe una evaluación para esta pelea y árbitro, se actualiza en
+    // lugar de duplicar (misma regla que PUT).
+    const existing = await RefereeEvaluation.findByFightAndReferee(fightId, parseInt(referee_id, 10));
     if (existing) {
-      return res.status(409).json({ message: 'Ya existe una evaluación para esta pelea' });
-    }
-
-    // Score normalizado: entero entre 0 y 100.
-    const scoreNum = parseInt(score, 10);
-    if (!Number.isInteger(scoreNum) || scoreNum < 0 || scoreNum > 100) {
-      return res.status(400).json({ message: 'score debe ser un número entre 0 y 100' });
-    }
-
-    // Descuento de puntos (default 0): entero entre 0 y 5.
-    const deductionNum = parseInt(point_deduction || 0, 10);
-    if (!Number.isInteger(deductionNum) || deductionNum < 0 || deductionNum > 5) {
-      return res.status(400).json({ message: 'point_deduction debe ser un número entre 0 y 5' });
-    }
-
-    // Los comentarios son opcionales con tope de extensión.
-    if (comments && comments.length > 500) {
-      return res.status(400).json({ message: 'Los comentarios no pueden exceder los 500 caracteres' });
+      const updated = await RefereeEvaluation.update(existing.id, {
+        ...parsed.scores,
+        ...parsed.comments,
+      });
+      return res.json(updated);
     }
 
     const evaluation = await RefereeEvaluation.create({
       fight_id: fightId,
       referee_id: parseInt(referee_id, 10),
       supervisor_id: req.user.id,
-      score: scoreNum,
-      point_deduction: deductionNum,
-      comments: comments || null,
+      ...parsed.scores,
+      ...parsed.comments,
     });
 
     res.status(201).json(evaluation);
@@ -97,7 +152,8 @@ exports.create = async (req, res, next) => {
 
 // PUT /api/referee-evaluations/:id
 // Actualiza una evaluación existente.
-// Espera: req.params.id; req.body = { score, point_deduction, comments }.
+// Espera: req.params.id; req.body = { positioning_score, rules_score,
+//   ring_management_score, vision_score, y comentarios opcionales }.
 // Devuelve: 200 con la evaluación actualizada.
 // Errores: 400 (id/validaciones), 403 (permisos), 404 (evaluación o pelea no
 // encontrada).
@@ -112,15 +168,10 @@ exports.update = async (req, res, next) => {
       return res.status(404).json({ message: 'Evaluación no encontrada' });
     }
 
-    // Solo el supervisor que creó la evaluación puede editarla
-    if (Number(existing.supervisor_id) !== Number(req.user.id)) {
-      return res.status(403).json({ message: 'Solo el supervisor que creó la evaluación puede editarla' });
-    }
-
-    // Verificar que el supervisor siga siendo el supervisor de la pelea
+    // Solo el supervisor que creó la pelea (o un administrador) puede editarla.
     const fight = await Fight.getById(existing.fight_id);
-    if (!fight || Number(fight.created_by) !== Number(req.user.id)) {
-      return res.status(403).json({ message: 'Solo el supervisor de la pelea puede modificar la evaluación' });
+    if (!fight || !canManageFight(fight, req.user)) {
+      return res.status(403).json({ message: 'Solo el supervisor de la pelea o un administrador pueden modificar la evaluación' });
     }
 
     // Solo se puede modificar la evaluación de una pelea finalizada
@@ -128,27 +179,15 @@ exports.update = async (req, res, next) => {
       return res.status(400).json({ message: 'La pelea debe estar finalizada (completed o analyzed) para modificar la evaluación' });
     }
 
-    const { score, point_deduction, comments } = req.body;
-
     // Mismas reglas de validación que en create.
-    const scoreNum = parseInt(score, 10);
-    if (!Number.isInteger(scoreNum) || scoreNum < 0 || scoreNum > 100) {
-      return res.status(400).json({ message: 'score debe ser un número entre 0 y 100' });
-    }
-
-    const deductionNum = parseInt(point_deduction || 0, 10);
-    if (!Number.isInteger(deductionNum) || deductionNum < 0 || deductionNum > 5) {
-      return res.status(400).json({ message: 'point_deduction debe ser un número entre 0 y 5' });
-    }
-
-    if (comments && comments.length > 500) {
-      return res.status(400).json({ message: 'Los comentarios no pueden exceder los 500 caracteres' });
+    const parsed = parseEvaluationBody(req.body);
+    if (parsed.error) {
+      return res.status(400).json({ message: parsed.error });
     }
 
     const evaluation = await RefereeEvaluation.update(id, {
-      score: scoreNum,
-      point_deduction: deductionNum,
-      comments: comments || null,
+      ...parsed.scores,
+      ...parsed.comments,
     });
 
     res.json(evaluation);
@@ -174,9 +213,9 @@ exports.getByFight = async (req, res, next) => {
       return res.status(404).json({ message: 'Pelea no encontrada' });
     }
 
-    // Solo el supervisor de la pelea puede ver la evaluación
-    if (Number(fight.created_by) !== Number(req.user.id)) {
-      return res.status(403).json({ message: 'Solo el supervisor de la pelea puede ver la evaluación del árbitro' });
+    // Solo el supervisor de la pelea (o un administrador) puede ver la evaluación
+    if (!canManageFight(fight, req.user)) {
+      return res.status(403).json({ message: 'Solo el supervisor de la pelea o un administrador pueden ver la evaluación del árbitro' });
     }
 
     const evaluation = await RefereeEvaluation.findByFight(fightId);
@@ -207,10 +246,10 @@ exports.remove = async (req, res, next) => {
       return res.status(404).json({ message: 'Evaluación no encontrada' });
     }
 
-    // Solo el supervisor de la pelea puede eliminar la evaluación
+    // Solo el supervisor de la pelea (o un administrador) puede eliminarla
     const fight = await Fight.getById(existing.fight_id);
-    if (!fight || Number(fight.created_by) !== Number(req.user.id)) {
-      return res.status(403).json({ message: 'Solo el supervisor de la pelea puede eliminar la evaluación del árbitro' });
+    if (!fight || !canManageFight(fight, req.user)) {
+      return res.status(403).json({ message: 'Solo el supervisor de la pelea o un administrador pueden eliminar la evaluación del árbitro' });
     }
 
     const deleted = await RefereeEvaluation.deleteById(id);

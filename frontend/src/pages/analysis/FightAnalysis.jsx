@@ -2,18 +2,19 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { getFightAnalysis } from '../../services/fightService';
+import { getFightAssignments } from '../../services/judgeService';
 import { getEffectiveTotalRounds, isEarlyResult } from '../../utils/fightResult';
 import { getPerformanceRating } from '../../utils/performanceRating';
 import BackButton from '../../components/common/BackButton';
 import { Skeleton } from '../../components/common/Skeletons';
 import { JudgeIcon, WeightIcon, RoundsIcon } from '../../components/common/icons';
+import MatchBadge, { MatchLegend } from '../../components/analysis/MatchBadge';
 import {
   CalendarIcon,
   MapPinIcon,
   BoltIcon,
   ChartBarIcon,
   ClipboardDocumentCheckIcon,
-  CheckIcon,
   ExclamationTriangleIcon,
   UserGroupIcon,
   TrophyIcon,
@@ -37,13 +38,6 @@ const pageWrapper =
 const formatDate = (d) => {
   if (!d) return '\u2014';
   return new Date(d).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' });
-};
-
-const abbreviate = (name) => {
-  if (!name) return '??';
-  const parts = name.trim().split(/\s+/);
-  if (parts.length <= 1) return name;
-  return `${parts[0]} ${parts[parts.length - 1][0]}.`;
 };
 
 const initials = (name = '') =>
@@ -125,6 +119,7 @@ const statAccents = {
   violet: { border: 'border-t-violet-500', chip: 'bg-violet-50 dark:bg-violet-900/20', color: 'text-violet-600 dark:text-violet-400', value: 'text-violet-700 dark:text-violet-400' },
   emerald: { border: 'border-t-emerald-500', chip: 'bg-emerald-50 dark:bg-emerald-900/20', color: 'text-emerald-600 dark:text-emerald-400', value: 'text-emerald-600 dark:text-emerald-400' },
   red: { border: 'border-t-red-500', chip: 'bg-red-50 dark:bg-red-900/20', color: 'text-red-600 dark:text-red-400', value: 'text-red-700 dark:text-red-400' },
+  slate: { border: 'border-t-slate-400 dark:border-t-slate-500', chip: 'bg-slate-100 dark:bg-slate-700/30', color: 'text-slate-500 dark:text-slate-400', value: 'text-slate-700 dark:text-slate-300' },
   gold: { border: 'border-t-gold', chip: 'bg-gold/10', color: 'text-gold-dark dark:text-gold-light', value: 'text-gold-dark dark:text-gold-light' },
   amber: { border: 'border-t-amber-500', chip: 'bg-amber-50 dark:bg-amber-900/20', color: 'text-amber-600 dark:text-amber-500', value: 'text-amber-600 dark:text-amber-500' },
 };
@@ -136,8 +131,8 @@ const statItems = [
   // 'exact', 'same_winner' y 'different' son el desglose EXCLUSIVO por categoría:
   // cada comparación pertenece a una sola de las tres y suman comparisons_total.
   { key: 'exact', label: 'Exact matches', icon: CheckBadgeIcon, accent: 'emerald' },
-  { key: 'same_winner', label: 'Same (winner)', icon: ScaleIcon, accent: 'amber' },
-  { key: 'different', label: 'Different', icon: XCircleIcon, accent: 'red' },
+  { key: 'same_winner', label: 'Same (winner)', icon: ScaleIcon, accent: 'blue' },
+  { key: 'different', label: 'Different', icon: XCircleIcon, accent: 'slate' },
   { key: 'general_inconsistency', label: 'Inconsistency', icon: ExclamationTriangleIcon, accent: 'violet' },
   { key: 'fights_ok', label: 'Perfect scorecards', icon: TrophyIcon, accent: 'gold' },
 ];
@@ -328,97 +323,103 @@ const OfficialCardTable = ({ fight, card }) => {
   );
 };
 
-// Badge de coincidencia de UNA comparación. Recibe la categoría ya clasificada
-// por el backend ('exact' | 'same_winner' | 'different'), que es exclusiva: una
-// comparación nunca es EXACT y SAME (WINNER) a la vez. El fallback mantiene la
-// UI funcional si el backend no manda 'category'.
-const CoincidenceBadge = ({ category, matchExact, matchWinner }) => {
-  const cat = category ?? (matchExact ? 'exact' : matchWinner ? 'same_winner' : 'different');
-  if (cat === 'exact') {
-    return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-200 dark:ring-emerald-800/50 shadow-sm">
-        <CheckIcon className="w-3 h-3" />
-        Exact
-      </span>
-    );
-  }
-  if (cat === 'same_winner') {
-    return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 ring-1 ring-amber-200 dark:ring-amber-800/50 shadow-sm">
-        <ScaleIcon className="w-3 h-3" />
-        Same (Winner)
-      </span>
-    );
-  }
+// Comparación de un asalto: tabla con columnas fijas para que los nombres
+// queden a la izquierda y los puntajes/badges centrados, sin importar el largo
+// del nombre ni la categoría. En móvil la tabla tiene scroll horizontal propio
+// (min-w) para no cortar textos ni badges.
+const RoundComparisonCard = ({ round, judges, summary }) => {
+  // Conteo EXCLUSIVO por categoría. Las tres categorías son disjuntas, así que
+  // suman el total de jueces de este round. 'same_winner' NO incluye a los
+  // exact: cada comparación pertenece a una sola categoría.
+  const exactCount = summary ? (summary.exact ?? summary.ok ?? 0) : 0;
+  const sameWinnerCount = summary ? (summary.same_winner ?? 0) : 0;
+  const differentCount = summary ? (summary.different ?? summary.errors ?? 0) : 0;
+
   return (
-    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300 ring-1 ring-red-200 dark:ring-red-800/50 shadow-sm">
-      <XCircleIcon className="w-3 h-3" />
-      Different
-    </span>
+    <div className="flex h-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition-all duration-200 hover:border-slate-300 hover:shadow-md dark:border-[#1E293B] dark:hover:border-[#334155] animate-[fadeIn_0.4s_ease-out]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-3 dark:border-[#1E293B] dark:bg-[#0B1120]/50 sm:px-5">
+        <div className="flex items-center gap-3">
+          <RoundBadge roundNumber={round.round_number} />
+          <span className="inline-flex items-center rounded-lg bg-red-50 px-3 py-1.5 text-base font-extrabold leading-none tabular-nums text-red-700 ring-1 ring-red-200/70 dark:bg-red-900/20 dark:text-red-300 dark:ring-red-800/40">{round.score_red}</span>
+          <span className="text-sm font-bold text-slate-400 dark:text-slate-500">-</span>
+          <span className="inline-flex items-center rounded-lg bg-blue-50 px-3 py-1.5 text-base font-extrabold leading-none tabular-nums text-blue-700 ring-1 ring-blue-200/70 dark:bg-blue-900/20 dark:text-blue-300 dark:ring-blue-800/40">{round.score_blue}</span>
+        </div>
+        <WinnerBadge winner={round.winner} />
+      </div>
+
+      <div className="flex-1 overflow-x-auto">
+        <table className="w-full min-w-[380px] table-fixed text-sm">
+          <colgroup>
+            <col className="w-[44%]" />
+            <col className="w-[24%]" />
+            <col className="w-[32%]" />
+          </colgroup>
+          <thead>
+            <tr className="border-b border-slate-100 bg-slate-50/80 dark:border-[#1E293B] dark:bg-[#0B1120]">
+              <th scope="col" className="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#64748B] sm:px-5">Judge</th>
+              <th scope="col" className="px-2 py-2.5 text-center text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#64748B]">Scores</th>
+              <th scope="col" className="px-2 py-2.5 text-center text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#64748B]">Result</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-[#1E293B]">
+            {judges.map((j) => {
+              const jr = j.rounds?.find((r) => r.round_number === round.round_number);
+              return (
+                <tr key={j.id} className="h-14 align-middle transition-colors duration-150 hover:bg-wbo-50/30 dark:hover:bg-[#1A2435]/40">
+                  <td className="px-4 py-2 sm:px-5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-wbo-700 to-wbo-800 text-[10px] font-bold text-white shadow-sm">
+                        {initials(j.name)}
+                      </span>
+                      <span className="min-w-0 break-words text-[11px] font-semibold leading-tight text-slate-700 dark:text-slate-300">{j.name}</span>
+                    </div>
+                  </td>
+                  <td className="px-2 py-2 text-center">
+                    {jr ? (
+                      <span className="inline-flex items-center justify-center gap-1 font-extrabold tabular-nums">
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400">{jr.score_red}</span>
+                        <span className="text-slate-300 dark:text-slate-600">–</span>
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400">{jr.score_blue}</span>
+                      </span>
+                    ) : (
+                      <span className="text-slate-300 dark:text-slate-600">—</span>
+                    )}
+                  </td>
+                  <td className="px-2 py-2 text-center">
+                    {jr ? (
+                      <MatchBadge
+                        category={jr.category}
+                        matchExact={jr.match_exact}
+                        matchWinner={jr.match_winner}
+                        size="sm"
+                      />
+                    ) : (
+                      <MatchBadge category="no_data" size="sm" />
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {summary && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50/60 px-4 py-2.5 dark:border-[#1E293B] dark:bg-[#0B1120]/40 sm:px-5">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#64748B]">Summary</span>
+          <MatchBadge category="exact" count={exactCount} size="sm" />
+          <MatchBadge category="same_winner" count={sameWinnerCount} size="sm" />
+          <MatchBadge category="different" count={differentCount} size="sm" />
+          {exactCount + sameWinnerCount + differentCount < judges.length && (
+            <span className="ml-auto text-[10px] font-medium text-slate-400 dark:text-[#64748B]">
+              analyzed judges only
+            </span>
+          )}
+        </div>
+      )}
+    </div>
   );
 };
-
-const RoundComparisonCard = ({ round, judges, summary }) => (
-  <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] shadow-sm hover:shadow-md hover:border-slate-300 dark:hover:border-[#334155] transition-all duration-200 animate-[fadeIn_0.4s_ease-out] overflow-hidden">
-    <div className="px-4 sm:px-5 py-3 border-b border-slate-100 dark:border-[#1E293B] bg-slate-50/60 dark:bg-[#0B1120]/50 flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-3">
-        <RoundBadge roundNumber={round.round_number} />
-        <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 ring-1 ring-red-200/70 dark:ring-red-800/40 text-base font-extrabold tabular-nums leading-none">{round.score_red}</span>
-        <span className="text-slate-400 dark:text-slate-500 font-bold text-sm">-</span>
-        <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 ring-1 ring-blue-200/70 dark:ring-blue-800/40 text-base font-extrabold tabular-nums leading-none">{round.score_blue}</span>
-      </div>
-      <WinnerBadge winner={round.winner} />
-    </div>
-    <div className="divide-y divide-slate-100 dark:divide-[#1E293B]">
-      {judges.map((j) => {
-        const jr = j.rounds.find((r) => r.round_number === round.round_number);
-        if (!jr) return null;
-        return (
-          <div key={j.id} className="flex items-center justify-between gap-2 px-4 sm:px-5 py-2.5 hover:bg-wbo-50/30 dark:hover:bg-[#1A2435]/40 transition-colors duration-150">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-wbo-700 to-wbo-800 text-white text-[10px] font-bold flex items-center justify-center shrink-0 shadow-sm">
-                {initials(j.name)}
-              </span>
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate">{abbreviate(j.name)}</span>
-            </div>
-            <div className="flex items-center gap-2.5 shrink-0">
-              <span className="inline-flex items-center gap-1 text-xs font-extrabold tabular-nums">
-                <span className="inline-flex items-center justify-center min-w-[2ch] px-1.5 py-0.5 rounded bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400">{jr.score_red}</span>
-                <span className="text-slate-300 dark:text-slate-600">-</span>
-                <span className="inline-flex items-center justify-center min-w-[2ch] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400">{jr.score_blue}</span>
-              </span>
-              <CoincidenceBadge category={jr.category} matchExact={jr.match_exact} matchWinner={jr.match_winner} />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-    {summary && (() => {
-      // Conteo EXCLUSIVO por categoría. Las tres categorías son disjuntas, así
-      // que suman el total de jueces de este round. 'same_winner' NO incluye a
-      // los exact: cada comparación pertenece a una sola categoría.
-      const exactCount = summary.exact ?? summary.ok;
-      const sameWinnerCount = summary.same_winner ?? 0;
-      const differentCount = summary.different ?? summary.errors;
-      return (
-        <div className="px-4 sm:px-5 py-2.5 border-t border-slate-100 dark:border-[#1E293B] bg-slate-50/60 dark:bg-[#0B1120]/40 flex items-center gap-3 flex-wrap">
-          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-emerald-50 dark:bg-emerald-900/20 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 ring-1 ring-emerald-200/60 dark:ring-emerald-800/40">
-            <CheckBadgeIcon className="w-3 h-3" />
-            {exactCount} exact
-          </span>
-          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-amber-50 dark:bg-amber-900/20 text-[11px] font-bold text-amber-700 dark:text-amber-400 ring-1 ring-amber-200/60 dark:ring-amber-800/40">
-            <ScaleIcon className="w-3 h-3" />
-            {sameWinnerCount} same (winner)
-          </span>
-          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-red-50 dark:bg-red-900/20 text-[11px] font-bold text-red-600 dark:text-red-400 ring-1 ring-red-200/60 dark:ring-red-800/40">
-            <XCircleIcon className="w-3 h-3" />
-            {differentCount} different
-          </span>
-        </div>
-      );
-    })()}
-  </div>
-);
 
 const ProgressBar = ({ pct, gradient }) => (
   <div className="w-full h-2 bg-slate-100 dark:bg-[#1E293B] rounded-full overflow-hidden">
@@ -426,14 +427,86 @@ const ProgressBar = ({ pct, gradient }) => (
   </div>
 );
 
+// Bloque uniforme para una métrica de coincidencia (EXACT / SAME (WINNER)).
+// Ambas métricas comparten estructura, alto y alineación para que el porcentaje,
+// la barra y el conteo queden ordenados y no se pisen entre sí en mobile.
+const METRIC_TONES = {
+  emerald: {
+    wrap: 'border-emerald-100 dark:border-emerald-900/40 bg-emerald-50/60 dark:bg-emerald-900/10',
+    icon: 'text-emerald-600 dark:text-emerald-400',
+    value: 'text-emerald-700 dark:text-emerald-400',
+    bar: 'bg-gradient-to-r from-emerald-500 to-emerald-600',
+  },
+  blue: {
+    wrap: 'border-blue-100 dark:border-blue-900/40 bg-blue-50/60 dark:bg-blue-900/10',
+    icon: 'text-blue-600 dark:text-blue-400',
+    value: 'text-blue-700 dark:text-blue-400',
+    bar: 'bg-gradient-to-r from-blue-500 to-blue-600',
+  },
+};
+
+const AgreementMetric = ({ icon: Icon, label, description, pct, count, total, tone }) => {
+  const t = METRIC_TONES[tone];
+  return (
+    <div className={`rounded-xl border p-3 ${t.wrap}`}>
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <span className="inline-flex items-center gap-1.5 min-w-0 text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-[#CBD5E1]">
+          <Icon className={`w-3.5 h-3.5 shrink-0 ${t.icon}`} />
+          <span className="truncate">{label}</span>
+        </span>
+        <span className={`text-lg font-extrabold tabular-nums shrink-0 ${t.value}`}>{pct}%</span>
+      </div>
+      <ProgressBar pct={pct} gradient={t.bar} />
+      <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-2 m-0 tabular-nums">
+        <span className="font-bold text-slate-700 dark:text-slate-200">{count}</span> of {total} rounds
+        <span className="text-slate-400 dark:text-[#64748B]"> · {description}</span>
+      </p>
+    </div>
+  );
+};
+
+// Tarjeta de rendimiento de un juez. Si el juez está asignado a la pelea pero
+// todavía no tiene análisis, se muestra una tarjeta "Sin análisis" en lugar de
+// inventar métricas (el backend solo devuelve jueces con analysis_results).
 const JudgePerformanceCard = ({ judge, index }) => {
+  const cardShell =
+    'bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] border-t-[3px] shadow-sm hover:shadow-lg hover:-translate-y-1 transition-all duration-200 p-5 animate-[fadeIn_0.45s_ease-out]';
+
+  if (judge.missing) {
+    return (
+      <div
+        className={`${cardShell} border-t-slate-300 dark:border-t-slate-600`}
+        style={{ animationDelay: `${index * 70}ms` }}
+      >
+        <div className="flex items-center gap-3 mb-4">
+          <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-slate-400 to-slate-500 text-white text-sm font-bold flex items-center justify-center shrink-0 shadow-sm">
+            {initials(judge.name)}
+          </span>
+          <div className="min-w-0 flex-1">
+            <h4 className="text-sm font-bold text-slate-700 dark:text-slate-300 break-words leading-tight m-0">{judge.name}</h4>
+            <p className="text-[11px] text-slate-400 dark:text-[#64748B] mt-0.5 m-0">Assigned to this fight</p>
+          </div>
+          <MatchBadge category="no_data" size="sm" />
+        </div>
+        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-4 text-center dark:border-slate-700 dark:bg-[#0B1120]/40">
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 m-0">
+            No analyzed scorecard for this fight.
+          </p>
+          <p className="text-[10px] leading-relaxed text-slate-400 dark:text-[#64748B] mt-1 m-0">
+            Once their scorecard is analyzed, their metrics will appear here.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   const perfect = judge.exact_errors === 0;
   // Clasificación de la inconsistencia individual por CANTIDAD de errores
   // (misma tabla de bandas que Performance History).
   const inconsistencyRating = getPerformanceRating(judge.exact_errors);
   return (
     <div
-      className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] border-t-[3px] border-t-wbo-700 shadow-sm hover:shadow-lg hover:-translate-y-1 transition-all duration-200 p-5 animate-[fadeIn_0.45s_ease-out]"
+      className={`${cardShell} border-t-wbo-700`}
       style={{ animationDelay: `${index * 70}ms` }}
     >
       <div className="flex items-center gap-3 mb-4">
@@ -441,7 +514,7 @@ const JudgePerformanceCard = ({ judge, index }) => {
           {initials(judge.name)}
         </span>
         <div className="min-w-0 flex-1">
-          <h4 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] truncate m-0">{judge.name}</h4>
+          <h4 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC] break-words leading-tight m-0">{judge.name}</h4>
           <div className="flex items-center gap-1.5 mt-0.5">
             <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 text-xs font-extrabold tabular-nums">{judge.total_score_red}</span>
             <span className="text-slate-300 dark:text-slate-600 text-xs font-bold">–</span>
@@ -466,10 +539,10 @@ const JudgePerformanceCard = ({ judge, index }) => {
           )}
         </span>
       </div>
-      <div className="space-y-4">
+      <div className="space-y-3">
         {/* Inconsistencia INDIVIDUAL del juez: se deriva de la cantidad de
             errores (entero) con la misma tabla de bandas que usa Performance
-            History, para que ambas pantallas clsifiquen igual. */}
+            History, para que ambas pantallas clasifiquen igual. */}
         <div className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border ${inconsistencyRating.bg} ${inconsistencyRating.border}`}>
           <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Inconsistency (individual)</span>
           <span className={`inline-flex items-center gap-1.5 text-[11px] font-extrabold ${inconsistencyRating.color}`}>
@@ -477,47 +550,40 @@ const JudgePerformanceCard = ({ judge, index }) => {
             <span className="font-bold">· {inconsistencyRating.label}</span>
           </span>
         </div>
+
+        {/* Métricas INCLUSIVAS: 'winner' cuenta también los asaltos exactos.
+            Por eso se muestran separadas del desglose exclusivo de abajo. */}
+        <AgreementMetric
+          icon={CheckBadgeIcon}
+          label="Exact"
+          description="identical score on both boxers"
+          pct={judge.exact_match_pct}
+          count={judge.exact_matches}
+          total={judge.exact_matches + judge.exact_errors}
+          tone="emerald"
+        />
+        <AgreementMetric
+          icon={ScaleIcon}
+          label="Winner match"
+          description="same winner; includes exact rounds"
+          pct={judge.winner_match_pct}
+          count={judge.winner_matches}
+          total={judge.winner_matches + judge.winner_errors}
+          tone="blue"
+        />
+
         {/* Desglose EXCLUSIVO por categoría para este juez: cada comparación
             cuenta en una sola categoría, así que los tres suman rounds_total.
-            SAME (WINNER) excluye a EXACT. */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-emerald-50 dark:bg-emerald-900/20 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 ring-1 ring-emerald-200/60 dark:ring-emerald-800/40">
-            <CheckBadgeIcon className="w-3 h-3" />
-            {judge.exact_matches} exact
-          </span>
-          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-amber-50 dark:bg-amber-900/20 text-[11px] font-bold text-amber-700 dark:text-amber-400 ring-1 ring-amber-200/60 dark:ring-amber-800/40">
-            <ScaleIcon className="w-3 h-3" />
-            {judge.same_winner_matches ?? 0} same (winner)
-          </span>
-          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-red-50 dark:bg-red-900/20 text-[11px] font-bold text-red-600 dark:text-red-400 ring-1 ring-red-200/60 dark:ring-red-800/40">
-            <XCircleIcon className="w-3 h-3" />
-            {judge.different_matches ?? 0} different
-          </span>
-        </div>
-        <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#94A3B8]">
-              <CheckBadgeIcon className="w-3.5 h-3.5 text-emerald-500" />
-              Exact accuracy
-            </span>
-            <span className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">{judge.exact_match_pct}%</span>
+            La leyenda aclara que "Winner match" de arriba SÍ incluye los EXACT. */}
+        <div className="pt-3 border-t border-slate-100 dark:border-[#1E293B]">
+          <div className="flex flex-wrap items-center gap-2">
+            <MatchBadge category="exact" count={judge.exact_matches ?? 0} size="sm" />
+            <MatchBadge category="same_winner" count={judge.same_winner_matches ?? 0} size="sm" />
+            <MatchBadge category="different" count={judge.different_matches ?? 0} size="sm" />
           </div>
-          <ProgressBar pct={judge.exact_match_pct} gradient="bg-gradient-to-r from-emerald-500 to-emerald-600" />
-          <p className="text-[11px] text-slate-400 dark:text-[#64748B] mt-1.5 m-0">
-            {judge.exact_matches} of {judge.exact_matches + judge.exact_errors} identical rounds
-          </p>
-        </div>
-        <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#94A3B8]">
-              <ScaleIcon className="w-3.5 h-3.5 text-blue-500" />
-              Same winner
-            </span>
-            <span className="text-xs font-extrabold text-blue-600 dark:text-blue-400 tabular-nums">{judge.winner_match_pct}%</span>
-          </div>
-          <ProgressBar pct={judge.winner_match_pct} gradient="bg-gradient-to-r from-blue-500 to-blue-600" />
-          <p className="text-[11px] text-slate-400 dark:text-[#64748B] mt-1.5 m-0">
-            {judge.winner_matches} of {judge.winner_matches + judge.winner_errors} rounds with the same winner
+          <p className="text-[10px] leading-relaxed text-slate-400 dark:text-[#64748B] mt-2 m-0">
+            Round categories don't overlap and add up to {judge.exact_matches + (judge.same_winner_matches ?? 0) + (judge.different_matches ?? 0)} rounds.
+                The "Winner match" metric above also includes the EXACT rounds.
           </p>
         </div>
       </div>
@@ -529,10 +595,14 @@ const FightAnalysis = () => {
   const { fightId } = useParams();
   const navigate = useNavigate();
   const { user, token } = useAuth();
-  // Estado local: datos del análisis, flag de carga y mensaje de error.
+  // Estado local: datos del análisis, asignaciones (para detectar jueces sin
+  // análisis), flag de carga y mensaje de error.
   const [data, setData] = useState(null);
+  const [assignments, setAssignments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+
+  const isStaff = user?.role === 'admin' || user?.role === 'supervisor';
 
   // Carga el análisis al montar (con flag para ignorar respuestas tardías).
   useEffect(() => {
@@ -559,6 +629,26 @@ const FightAnalysis = () => {
     return () => { cancelled = true; };
   }, [fightId, token, user]);
 
+  // Lista de jueces ASIGNADOS a la pelea. Solo staff la consulta: sirve para
+  // mostrar el estado "Sin análisis" de un juez asignado, sin tocar cálculos.
+  useEffect(() => {
+    if (!token || !user || !isStaff) {
+      setAssignments([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await getFightAssignments(fightId, token);
+        if (!cancelled) setAssignments(Array.isArray(res.data) ? res.data : []);
+      } catch {
+        // Si falla, simplemente no se agregan jueces sin análisis.
+        if (!cancelled) setAssignments([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [fightId, token, user, isStaff]);
+
   if (loading) return <LoadingState />;
   if (error) return <ErrorState message={error} onBack={() => navigate(-1)} />;
   if (!data?.fight) return <EmptyState onBack={() => navigate(-1)} />;
@@ -566,10 +656,20 @@ const FightAnalysis = () => {
   const { fight, summary, official_card, judges, per_round_summary, ignored_rounds } = data;
 
   // Un juez de evaluación solo ve su propio rendimiento; staff ve a todos.
-  const visibleJudges =
+  const analyzedJudges =
     user?.role === 'judge'
       ? judges.filter((j) => j.id === user.judge_id)
       : judges;
+
+  // Jueces asignados que no tienen análisis: se agregan SOLO para staff y se
+  // marcan con missing=true. No se inventan puntajes ni métricas.
+  const missingJudges = isStaff
+    ? assignments
+        .filter((a) => !analyzedJudges.some((j) => j.id === a.judge_id))
+        .map((a) => ({ id: a.judge_id, name: a.name, missing: true, rounds: [] }))
+    : [];
+
+  const visibleJudges = [...analyzedJudges, ...missingJudges];
 
   const early = isEarlyResult(fight);
 
@@ -598,19 +698,66 @@ const FightAnalysis = () => {
           ))}
         </div>
 
-        {official_card && (
+        {official_card ? (
           <OfficialCardTable fight={fight} card={official_card} />
+        ) : (
+          <SectionCard Icon={ClipboardDocumentCheckIcon} title="Official Result" description="Official scorecard totals">
+            <div className="px-5 py-10 text-center">
+              <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-700/50 flex items-center justify-center mx-auto mb-3">
+                <ClipboardDocumentCheckIcon className="w-6 h-6 text-slate-400 dark:text-slate-500" />
+              </div>
+              <p className="text-sm font-semibold text-slate-600 dark:text-slate-300 m-0">No official scorecard</p>
+              <p className="text-xs text-slate-400 dark:text-[#64748B] mt-1 m-0">
+                This fight has no official scorecard yet, so it cannot be compared with the judges.
+              </p>
+            </div>
+          </SectionCard>
         )}
 
         {official_card && visibleJudges.length > 0 && (
           <SectionCard Icon={ScaleIcon} title="Comparison by Round" description="Official scorecard vs each judge, round by round">
-            <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-              {official_card.rounds.map((r) => {
-                const pr = per_round_summary.find((p) => p.round_number === r.round_number);
-                return <RoundComparisonCard key={r.round_number} round={r} judges={visibleJudges} summary={pr} />;
-              })}
+            <div className="p-4 sm:p-5 space-y-4">
+              {/* Leyenda fija: explica las tres categorías exclusivas una sola
+                  vez, arriba de todas las tablas por asalto. */}
+              <MatchLegend />
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {official_card.rounds.map((r) => {
+                  const pr = per_round_summary.find((p) => p.round_number === r.round_number);
+                  return <RoundComparisonCard key={r.round_number} round={r} judges={visibleJudges} summary={pr} />;
+                })}
+              </div>
+              {official_card.rounds.length === 0 && (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-4 py-8 text-center dark:border-slate-700 dark:bg-[#0B1120]/40">
+                  <p className="text-sm font-semibold text-slate-600 dark:text-slate-300 m-0">No round-by-round scores available</p>
+                  <p className="text-xs text-slate-400 dark:text-[#64748B] mt-1 m-0">
+                    The official scorecard has totals but no per-round scores to compare.
+                  </p>
+                </div>
+              )}
             </div>
           </SectionCard>
+        )}
+
+        {official_card && visibleJudges.length === 0 && (
+          <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] shadow-sm p-12 text-center animate-[fadeIn_0.3s_ease-out]">
+            <div className="w-14 h-14 rounded-full bg-slate-100 dark:bg-slate-700/50 flex items-center justify-center mx-auto mb-4">
+              <UserGroupIcon className="w-7 h-7 text-slate-400 dark:text-slate-500" />
+            </div>
+            <p className="text-slate-600 dark:text-slate-300 font-semibold text-sm m-0">
+              {isStaff && assignments.length > 0
+                ? 'No judge has been analyzed yet'
+                : user?.role === 'judge'
+                  ? 'No analysis available'
+                  : 'No judges assigned'}
+            </p>
+            <p className="text-xs text-slate-400 dark:text-[#64748B] mt-1 m-0">
+              {isStaff && assignments.length > 0
+                ? 'Judges are assigned to this fight, but their scorecards have not been analyzed yet.'
+                : user?.role === 'judge'
+                  ? 'Your scorecard has not been analyzed for this fight yet.'
+                  : 'This fight has no assigned judges to compare.'}
+            </p>
+          </div>
         )}
 
         {visibleJudges.length > 0 && (
@@ -621,15 +768,6 @@ const FightAnalysis = () => {
               ))}
             </div>
           </SectionCard>
-        )}
-
-        {visibleJudges.length === 0 && (
-          <div className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200 dark:border-[#1E293B] shadow-sm p-12 text-center animate-[fadeIn_0.3s_ease-out]">
-            <div className="w-14 h-14 rounded-full bg-slate-100 dark:bg-slate-700/50 flex items-center justify-center mx-auto mb-4">
-              <UserGroupIcon className="w-7 h-7 text-slate-400 dark:text-slate-500" />
-            </div>
-            <p className="text-slate-500 dark:text-slate-400 font-medium text-sm m-0">No analysis is available for the judges of this fight.</p>
-          </div>
         )}
       </div>
     </div>
